@@ -29,11 +29,14 @@ def main() -> None:
     parser.add_argument("--web-ui", action="store_true", help="启动本地参数和日志界面")
     parser.add_argument("--web-port", type=int, default=8765, help="本地界面端口")
     parser.add_argument("--no-open-browser", action="store_true", help="启动界面服务但不自动打开浏览器")
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--download-check", action="store_true", help="检查下载解密加速组件，不连接 Telegram")
     parser.add_argument("--tdlib-check", action="store_true", help="检查 TDLib 原生组件，不连接 Telegram")
     parser.add_argument("--analyze-downloads", type=Path, metavar="LOG_DIR",
                         help="分析下载诊断日志目录，不连接 Telegram")
     args = parser.parse_args()
+    if args.desktop and (not args.web_ui or not args.no_open_browser):
+        parser.error("--desktop requires --web-ui --no-open-browser")
 
     if args.download_check:
         print(json.dumps(check_download_acceleration(), ensure_ascii=False))
@@ -62,7 +65,11 @@ def main() -> None:
 
     if args.web_ui:
         from xianyu_pipeline.web_ui import start_web_ui
-        start_web_ui(args.config, port=args.web_port, open_browser=not args.no_open_browser)
+        if args.desktop:
+            from xianyu_pipeline.desktop_host import DesktopHost
+            start_web_ui(args.config, port=args.web_port, open_browser=False, desktop=DesktopHost())
+        else:
+            start_web_ui(args.config, port=args.web_port, open_browser=not args.no_open_browser)
         return
 
     restore_telegram_settings(args.config)

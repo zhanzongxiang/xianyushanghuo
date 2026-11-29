@@ -1,12 +1,16 @@
+param(
+    [ValidatePattern('^XianYuMaterialPipeline_[A-Za-z0-9_-]+$')]
+    [string]$Name = "XianYuMaterialPipeline_v56_tdlib_download"
+)
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
     throw "Missing .venv. Create the environment and install requirements.txt first."
 }
-$name = "XianYuMaterialPipeline_v56_tdlib_download"
 $dist = Join-Path $root "outputs"
-$build = Join-Path $root "build_v56_tdlib_download"
+$build = Join-Path $root "build_$name"
 $out = Join-Path $dist $name
 if (Test-Path -LiteralPath $out) { throw "Output already exists. Preserve it and select a new version name: $out" }
 if (Test-Path -LiteralPath (Join-Path $dist "$name.zip")) { throw "Portable ZIP already exists. Preserve the existing version: $name.zip" }

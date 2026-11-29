@@ -1,5 +1,51 @@
 # 跨电脑测试说明
 
+## v57 Electron 桌面版：2026-11-29
+
+完整解压 `XianYuMaterialDesktop_v57.zip`，双击 `XianYuMaterialDesktop.exe`。
+内置 Electron 和 Python，目标电脑无需安装 Node.js 或 Python，完整目录一起保留。
+桌面版使用自身目录中的 `test.local.json`；首次使用按需配置账号与目录。
+重复启动激活已有窗口，退出时选择“保存并退出”，等待后台保存后关闭。
+
+当前没有托盘驻留或自动更新。session、TDLib 数据库及部分账号设置仍在
+Windows 用户目录，复制程序目录不会自动迁移。使用旧版前先退出桌面版，
+避免并用同一 session 或数据库。浏览器自动化、RAR 校验和 CLI 的外部依赖沿用原流程。
+
+离线回归命令：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_desktop_host.py tests/test_package_desktop.py tests/test_package_portable.py tests/test_web_api.py tests/test_workbench_actions.py -q
+cd desktop
+npm test
+npm run check
+node check-desktop.cjs --executable ../outputs/XianYuMaterialDesktop_v57/XianYuMaterialDesktop.exe
+```
+
+验收使用临时配置、离线商品资料和独立 Electron profile；不会登录真实账号。
+Python 测试覆盖动态端口、Host/Origin、后台管道退出、等待任务保存及运行数据隔离；
+其中浏览器检查需设置 `BROWSER_TEST_PATH` 为可用 Chrome/Edge。
+本次指定本机 Edge 执行上述 Python 回归，结果 **171 项通过，无跳过**。
+Electron 3 项地址规则测试通过，源码与打包 EXE 的真实窗口验收覆盖配置保存、
+诊断/商品资料 ZIP 导出、剪贴板、链接限制、单实例、取消/确认退出及后台清理。
+
+未运行全量 pytest、全部工作台界面验收或另一台干净 Windows 电脑验收；
+未执行真实账号登录、Telegram 下载、夸克上传、千牛保存或服务器同步。
+
+## v56 便携版：2026-11-29 构建
+
+完整解压 `XianYuMaterialPipeline_v56_tdlib_download.zip`，双击 `start_ui.cmd`
+打开浏览器工作台。内置 Python 运行环境，保留 EXE、`_internal` 和启动脚本的完整目录。
+首次使用按需登录 Telegram、夸克，配置代理及 RAR 校验工具；服务器同步默认关闭。
+本包基于当前工作目录构建，不含个人凭证、登录态、历史任务或素材。
+
+程序使用后会在本机保存设置和账号状态，部分位于 `%LOCALAPPDATA%/XianYuMaterialPipeline`；
+复制程序目录到另一台电脑不会自动带走这些状态。同一电脑启动新版前先退出旧版，
+避免同时操作同一个 Telegram session、TDLib 数据库或任务目录。
+
+本次已通过 cryptg/TDLib 自检、`tests/check_portable.py` 离线 EXE 验收和
+`tests/test_package_portable.py` 的 3 项测试。未在另一台干净 Windows 电脑验收，
+未运行全部界面测试，也未进行真实账号下载、上传或服务器同步。
+
 ## 当前源码：测试报告修复验证
 
 频道消息缓存和服务器同步应用现在统一保留每个来源最近 1000 条消息，

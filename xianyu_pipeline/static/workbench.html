@@ -30,7 +30,6 @@
         <a class="nav-item" href="?view=drafts" data-view="drafts" title="商品草稿"><i data-lucide="notebook-pen"></i><span>商品草稿</span><small id="nav-drafts">—</small></a>
         <a class="nav-item" href="?view=history" data-view="history" title="任务记录"><i data-lucide="history"></i><span>任务记录</span></a>
         <div class="divider"></div><p class="nav-caption">工作空间</p>
-        <a class="nav-item" href="?view=channels" data-view="channels" title="来源频道"><i data-lucide="radio-tower"></i><span>来源频道</span></a>
         <a class="nav-item" href="?view=settings" data-view="settings" title="设置"><i data-lucide="settings-2"></i><span>设置</span></a>
       </nav>
       <section class="sidebar-sources" aria-label="快捷来源频道">
@@ -59,6 +58,7 @@
           <button id="open-downloads" type="button"><i data-lucide="folder-open"></i><span>下载目录</span></button>
           <a id="open-cloud" class="button" target="_blank" rel="noopener noreferrer" hidden><i data-lucide="external-link"></i>打开网盘</a>
           <button id="stop" type="button" class="danger-button" hidden><i data-lucide="square"></i>停止任务</button>
+          <button id="toggle-channel-manager" type="button" hidden><i data-lucide="radio-tower"></i><span>管理频道</span></button>
           <button id="scan-channel" class="primary" type="button" hidden disabled><i data-lucide="messages-square"></i>获取频道消息</button>
           <button id="download" type="button"><i data-lucide="arrow-down-to-line"></i>扫描并下载</button>
           <button id="download-upload" class="primary" type="button" hidden><i data-lucide="cloud-upload"></i>扫描下载并上传</button>
@@ -254,7 +254,7 @@
         <label class="search-field log-search"><i data-lucide="search"></i><input id="log-search" type="search" aria-label="搜索日志" placeholder="搜索日志"></label><pre id="logs" tabindex="0" aria-label="运行日志内容">正在读取日志</pre>
       </section>
       <section id="channels-section" class="channels-section" aria-label="来源频道" hidden>
-        <div class="section-heading channel-list-heading"><h2>已保存频道 <small id="saved-channel-count"></small></h2><div class="inline-actions"><button id="scan-joined-channels" type="button"><i data-lucide="radio-tower"></i>获取账号频道</button><button id="channel-add-section" type="button"><i data-lucide="plus"></i>添加频道</button></div></div>
+        <div class="section-heading channel-list-heading"><h2>已保存频道 <small id="saved-channel-count"></small></h2><div class="inline-actions"><button id="scan-joined-channels" type="button"><i data-lucide="radio-tower"></i>获取账号频道</button><button id="channel-add-section" type="button"><i data-lucide="plus"></i>添加频道</button><button id="close-channel-manager" type="button" class="icon-button" title="收起频道管理" aria-label="收起频道管理"><i data-lucide="x"></i></button></div></div>
         <p id="joined-channel-status" class="joined-channel-status" role="status"></p>
         <div id="saved-channel-list"></div>
       </section>
@@ -268,10 +268,18 @@
           <div class="form-actions"><button id="channel-editor-cancel" type="button">取消</button><button id="channel-editor-save" class="primary" type="submit"><i data-lucide="save"></i>保存</button></div>
         </form>
       </dialog>
-      <section id="settings-section" class="settings-section" hidden>
+            <section id="settings-section" class="settings-section" hidden>
+        <nav id="settings-section-nav" class="settings-nav" aria-label="设置分区导航">
+          <button type="button" class="settings-nav-btn active" data-settings-target="settings-sec-db">在线数据库</button>
+          <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-source">来源与获取</button>
+          <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-download">浏览器与下载</button>
+          <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-upload">上传与存储</button>
+          <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-draft">千牛商品草稿</button>
+          <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-naming">中文命名</button>
+        </nav>
         <form id="config-form" novalidate autocomplete="off">
           <fieldset id="config-fields" disabled>
-            <section class="form-section"><h2>在线数据库</h2><div class="form-grid">
+            <section id="settings-sec-db" class="form-section"><h2>在线数据库</h2><p class="form-section-desc">配置多端数据同步、数据库连接加密与冲突处理方式。</p><div class="form-grid">
               <label class="toggle-field"><span>启用数据同步</span><input id="data_server_enabled" type="checkbox" role="switch"></label>
               <label>存储方式<select id="data_server_backend"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option><option value="http">原有数据服务</option></select></label>
               <div id="data-db-fields" class="wide form-grid">
@@ -294,7 +302,7 @@
               <details id="data-sync-conflicts" class="wide sync-conflicts" hidden><summary>冲突记录对比（最多展示 20 条）</summary><div id="data-sync-conflict-list"></div></details>
               <div class="wide inline-actions sync-actions"><button id="data-db-check" type="button"><i data-lucide="plug-zap"></i>测试连接</button><button id="data-sync-now" type="button"><i data-lucide="refresh-cw"></i>立即同步</button><button id="data-sync-server" type="button" hidden><i data-lucide="cloud-download"></i>冲突采用服务器版本</button><button id="data-sync-local" type="button" hidden><i data-lucide="upload"></i>冲突保留本机版本</button></div>
             </div></section>
-            <section class="form-section"><h2>来源与获取</h2><div class="form-grid">
+            <section id="settings-sec-source" class="form-section"><h2>来源与获取</h2><p class="form-section-desc">设置默认采集频道、单轮拉取条数及 Telegram API 与代理通道。</p><div class="form-grid">
               <label>来源频道<select id="source_channel_url"><option value="">不选择频道</option></select></label>
               <label id="source-topic-field" hidden>来源话题<select id="source_topic_id"><option value="0">请选择话题</option></select></label>
               <label>扫描下载数量<input id="recent_message_limit" type="number" min="1" max="100" step="1"></label>
@@ -309,7 +317,7 @@
                 <output id="api-status" class="wide field-hint"></output>
               </div>
             </div></section>
-            <section class="form-section"><h2>浏览器与下载</h2><div class="form-grid">
+            <section id="settings-sec-download" class="form-section"><h2>浏览器与下载</h2><p class="form-section-desc">配置本地保存目录、下载引擎与并发参数及压缩包校验程序。</p><div class="form-grid">
               <label class="wide">下载保存目录<input id="inbox_dir" type="text" placeholder="D:\TelegramDownloads" spellcheck="false" autocomplete="off"><span class="field-hint">更改后仅新下载使用新目录，已有素材保留在原位置。</span></label>
               <label id="browser-path-field" class="wide">浏览器程序路径（Chrome / Edge / Chromium）<input id="browser_executable_path" placeholder="浏览器可执行文件的完整路径" spellcheck="false"></label>
               <div class="wide browser-info-field"><span>夸克浏览器</span><output id="browser-info">尚未读取</output></div>
@@ -322,7 +330,7 @@
               <div class="wide browser-info-field"><span>下载解密组件</span><output id="download-crypto-info">尚未读取</output></div>
               <label class="wide">RAR 校验程序路径（可选）<input id="archive_test_executable_path" placeholder="UnRAR.exe 或 7z.exe 的完整路径" spellcheck="false"></label>
             </div></section>
-            <section class="form-section"><h2>上传与存储</h2><div class="form-grid">
+            <section id="settings-sec-upload" class="form-section"><h2>上传与存储</h2><p class="form-section-desc">选择网盘上传方式、扫码授权、目标目录与分享有效期。</p><div class="form-grid">
               <label>上传方式<select id="upload_provider"><option value="local">本地模拟（先验证下载）</option><option value="quark_api">夸克 API 批量上传</option><option value="quark_cli">夸克 CLI / WSL</option><option value="quark_browser">夸克网页上传</option></select></label>
               <label class="toggle-field"><span>默认下载后自动上传（分卷除外）</span><input id="auto_upload_after_download" type="checkbox" role="switch"></label>
               <label>分享有效期<select id="quark_share_expire_days"><option value="7">7天（默认）</option><option value="1">1天</option><option value="30">30天</option><option value="0">永久有效</option></select></label>
@@ -346,8 +354,8 @@
                 <p class="field-hint wide">首次使用前请在 WSL 中完成夸克 CLI 授权。目标目录 FID 由夸克 CLI 的目录浏览结果提供，不是网页 URL。</p>
               </div>
             </div><dl class="paths"><dt>下载目录</dt><dd id="config-download-dir">—</dd><dt>待检查目录</dt><dd id="config-unverified-dir">—</dd><dt>日志文件</dt><dd id="config-log-path">—</dd></dl></section>
-            <section class="form-section"><h2>千牛商品草稿</h2><div class="inline-actions"><button id="draft-settings-template" type="button"><i data-lucide="sliders-horizontal"></i>发布模板与千牛配置</button><button id="draft-login-settings" type="button"><i data-lucide="scan-line"></i>登录并识别店铺</button><output id="draft-shop-settings-status" class="field-hint" role="status">店铺未绑定</output></div></section>
-            <section class="form-section"><h2>中文命名</h2><div class="form-grid">
+            <section id="settings-sec-draft" class="form-section"><h2>千牛商品草稿</h2><p class="form-section-desc">管理默认商品发布模板并绑定千牛目标店铺。</p><div class="inline-actions"><button id="draft-settings-template" type="button"><i data-lucide="sliders-horizontal"></i>发布模板与千牛配置</button><button id="draft-login-settings" type="button"><i data-lucide="scan-line"></i>登录并识别店铺</button><output id="draft-shop-settings-status" class="field-hint" role="status">店铺未绑定</output></div></section>
+            <section id="settings-sec-naming" class="form-section"><h2>中文命名</h2><p class="form-section-desc">设置自动翻译方式与自定义作品/角色术语对照表。</p><div class="form-grid">
               <label>翻译方式<select id="rename_translation_provider"><option value="mymemory">作品/角色术语 + MyMemory（免密钥）</option><option value="local">仅作品/角色及本地术语</option></select><span class="field-hint">夸克 API 上传时自动翻译，上传成功后应用中文名；手动名称优先。本地文件名保留。在线模式有使用配额，未识别内容保留原文。</span></label>
               <label class="wide">自定义术语<textarea id="rename_glossary" rows="5" maxlength="12000" spellcheck="false" placeholder="每行一条，例如：&#10;Dragon Warrior=龙战士&#10;Kurisu Makise=牧濑红莉栖"></textarea></label>
             </div></section>

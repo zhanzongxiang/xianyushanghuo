@@ -1,6 +1,8 @@
 # 闲鱼素材流水线
 
-从 Telegram API 读取频道压缩包，校验并整理本地素材；可选择本地模拟上传、夸克 CLI/WSL 上传或夸克网页上传。输出待人工审核，不自动发布闲鱼。
+从 Telegram API 读取频道压缩包，校验并整理本地素材；可选择本地模拟上传、夸克 API 批量上传、夸克 CLI/WSL 上传或夸克网页上传。输出待人工审核，不自动发布闲鱼。
+
+后续开发请先阅读 [项目扫描与开发基线](PROJECT_DEVELOPMENT.md)：包含构建语言、依赖与组件、全部功能入口、目录职责、接口、数据存储、验证方式及开发约定。自动化开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 本地运行与服务器数据
 
@@ -14,7 +16,34 @@ ZIP/RAR、Telegram 会话、账号凭证、代理与磁盘路径保留本机，�
 `47.113.126.29` 只提供数据库，无需部署项目或额外数据接口，支持数据库 TLS 或 SSH 隧道连接；
 建库和配置步骤见 [数据库连接说明](deploy/README.md)，旧版 HTTP 数据服务配置继续兼容。
 第一版仅同步业务数据，不提供云端执行队列；术语表和系统配置继续保留本机。
-Electron 桌面版先暂存，后续实施范围见 [桌面版方案](docs/desktop-packaging-plan.md)。
+Electron 桌面版已可用，使用现有 Python 后台和原生工作台界面；实现及边界见 [桌面版说明](docs/desktop-packaging-plan.md)。
+
+## Electron 桌面版（Windows 64 位）
+
+完整解压 `outputs/XianYuMaterialDesktop_v57.zip`，双击目录中的
+`XianYuMaterialDesktop.exe` 即可打开独立桌面窗口，目标电脑无需安装 Python 或 Node.js。
+整个目录必须一起保留。重复启动会激活已有窗口；退出时选择“保存并退出”，
+等待后台停止任务、保存记录并关闭。当前提供免安装目录及 ZIP。
+
+首次使用在设置中配置账号和下载目录。桌面版默认读取自身目录的 `test.local.json`，
+不会自动复制源码版的全部配置和素材；同一 Windows 用户的 Telegram 设置恢复规则继续生效。
+Telegram session、TDLib 数据库及部分账号设置仍在 Windows 用户目录，
+复制程序目录不能自动带走这些状态。同机使用旧版前先退出桌面版，避免并用账号会话。
+夸克扫码/网页上传、千牛相关功能仍按原流程使用外部 Chrome/Edge；
+RAR 校验需要 7-Zip/UnRAR，CLI 模式需要单独准备 CLI 及其运行环境。
+
+开发与构建需要 Node.js 22.12+、Python 虚拟环境及当前 `requirements.txt`：
+
+```powershell
+cd desktop
+npm ci
+npm start
+```
+
+项目根目录执行 `powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1` 构建桌面版。
+官方下载不可用时，可增加 `-ElectronMirror https://npmmirror.com/mirrors/electron/`。
+构建会测试真实桌面 EXE，并检查分发配置及运行数据；同名产物存在时拒绝覆盖。
+更多构建、测试命令见 [桌面目录说明](desktop/README.md)。
 
 ## 素材工作台
 
@@ -181,7 +210,7 @@ Hash 留空或未修改时保留旧密钥，不会把掩码当成新密钥保存
 .\build_portable.ps1
 ```
 
-产物位于 `outputs/XianYuMaterialPipeline_v55_download_acceleration/`，运行其中的 `start_ui.cmd`。此目录需整体保留，不要单独移动 EXE。便携包不包含本机 API 凭证、Chromium 或夸克 CLI；API 模式可选配置 SOCKS5/HTTP 代理和 DC 2 生产地址。API 下载连续无进展或超过总时限时中断并保留非空暂存文件；“停止任务”也会中断当前 API 下载。
+产物位于 `outputs/XianYuMaterialPipeline_v56_tdlib_download/`，运行其中的 `start_ui.cmd`。此目录需整体保留，不要单独移动 EXE；也可以使用同名 ZIP 分发。便携包不包含本机 API 凭证、Chromium 或夸克 CLI；API 模式可选配置 SOCKS5/HTTP 代理和 DC 2 生产地址。API 下载连续无进展或超过总时限时中断并保留非空暂存文件；“停止任务”也会中断当前 API 下载。
 
 ### 下载加速
 
@@ -240,6 +269,8 @@ API 下载 ZIP/RAR 时，已知文件大小且客户端支持分块读取的资�
 填写浏览器程序路径并点击“夸克扫码登录”，使用夸克 App 在打开的官方网页登录窗口扫码。
 程序读取该专用浏览器会话中适用于夸克 API 的 Cookie，验证根目录读取成功后自动保存到本机；
 已有有效浏览器会话时直接复用。页面显示打开窗口、等待扫码、验证及保存结果，最长等待约 5 分钟。
+点击后立即显示请求状态，浏览器路径、表单和接口错误会显示在登录按钮旁；
+登录时会激活夸克页面，并尝试恢复已最小化的登录窗口。配置未修改时直接使用已保存设置。
 关闭登录窗口或点击“停止夸克网页登录”取消，失败或取消时保留原 Cookie；登录期间不能启动其他任务或保存配置。
 也可手动填写已登录夸克网页的 Cookie 和目标目录 FID（根目录为 `0`），保存后点击“检查夸克 API”。
 未取得 Cookie 时允许先保存 API 设置，实际上传和目录读取仍须有效登录凭证。

@@ -53,3 +53,29 @@ docker exec xianyu-mysql-restored \
 
 定期通过该管理凭据执行 MySQL 备份；原始恢复备份不会包含后续新增的应用数据。
 不要直接替换正在使用的数据目录，也不要让两个容器同时加载恢复卷。
+
+## 2026-11-24 本机连接恢复
+
+本机旧配置仍使用 PostgreSQL `47.113.126.29:5432`，且缺少原电脑的隧道文件。
+现场确认现有 `xianyu-mysql-restored` 容器正常运行，版本为 MySQL `8.0.42`，
+仍只发布服务器本机 `127.0.0.1:3306`，应用数据库与历史业务记录存在。
+
+- 本机应用已改为 MySQL、`127.0.0.1:13306`、数据库 `xianyu`、用户 `xianyu_app`、
+  连接加密“本机 SSH 隧道”；数据库密码保存在忽略文件 `config/test.local.json`。
+- 为本机新建独立 SSH 用户 `xianyu-db-tunnel`，仅使用公钥认证，
+  仅允许转发到服务器 `127.0.0.1:3306`。已验证其他目标、远程命令及反向转发被拒绝。
+- 私钥保存在 `%LOCALAPPDATA%\XianYuMaterialPipeline\ssh\xianyu-db-ed25519`，
+  服务器主机密钥保存在同目录 `known_hosts`，私钥目录仅允许当前 Windows 用户访问。
+  `%LOCALAPPDATA%\XianYuMaterialPipeline\database-tunnel.json` 保存隧道参数；
+  服务器 root 密码不保存在这些文件中。
+- 服务器 SSH 用户限制追加在 `/etc/ssh/sshd_config` 的
+  `BEGIN XianYu database tunnel account` 区段。修改前的备份位于
+  `/root/xianyu-tunnel-setup-20261124-212539/sshd_config`，应用前通过 `sshd -t`。
+- 本机修改前的应用配置备份保存在当前用户应用目录的 `.maintenance` 子目录，
+  该目录仅允许当前 Windows 用户访问。
+
+实际验证：通过应用数据库驱动执行 `SELECT 1`，确认当前库为 `xianyu`；
+工作台 `POST /api/data-check` 返回 HTTP 200。
+`start_database_tunnel.ps1` 的维护进程已启动，主动停止本次隧道后约 2.3 秒恢复连接，
+恢复后的数据库连接检查再次返回 HTTP 200。既有业务记录的差异交由工作台冲突处理，
+连接恢复操作不自动选择覆盖本机或服务器版本。

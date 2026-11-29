@@ -52,7 +52,7 @@
     catalogMode: "grid", resourceId: null, resourceReturnFocus: null, channelViews: new Map(),
     restoredScope: "", restoreCatalogScroll: null, sidebarTopics: new Map(),
     previewReturnFocus: null, previewZoom: 1, previewMessageId: null, previewPhotoId: null, previewRequested: new Set(), previewErrors: new Map(),
-    channels: null, joinedChannels: null, joinedScanRequested: false,
+    channels: null, joinedChannels: null, joinedScanRequested: false, channelManagerOpen: false,
     expandedTopics: new Set(), topicScanRequested: "",
     pickerOpen: false, pickerFocusKey: "", failedAvatars: new Set(), channelRevision: 0,
     channelEditorMode: "add", channelEditorKey: "",
@@ -1384,6 +1384,12 @@
     $("open-naming").disabled = isBusy() || !allTasks().some((task) => task.download_status === "completed" && !task.remote_device);
     $("edit-channel").hidden = state.view !== "channels";
     $("add-channel").hidden = state.view !== "channels";
+    const mgrBtn = $("toggle-channel-manager");
+    if (mgrBtn) {
+      mgrBtn.hidden = state.view !== "messages";
+      mgrBtn.classList.toggle("active", Boolean(state.channelManagerOpen));
+      mgrBtn.setAttribute("aria-expanded", String(Boolean(state.channelManagerOpen)));
+    }
     $("add-channel").disabled = channelDirectoryBusy();
     $("channel-add-section").disabled = channelDirectoryBusy();
     $("destination").hidden = state.view !== "upload";
@@ -1496,7 +1502,7 @@
     renderHeader();
     renderSidebarSources();
     if (taskViews.has(state.view)) { renderMetrics(); renderList(); }
-    if (state.view === "channels") renderChannels();
+    if (state.view === "channels" || (state.view === "messages" && state.channelManagerOpen)) renderChannels();
     renderNaming();
     window.ProductDrafts?.render();
   }
@@ -1585,6 +1591,12 @@
   }
 
   function setView(view, push = true) {
+    if (view === "channels") {
+      state.channelManagerOpen = true;
+      view = "messages";
+    } else if (view !== "messages") {
+      state.channelManagerOpen = false;
+    }
     if (!views[view]) view = "download";
     state.scroll[state.view] = window.scrollY;
     state.view = view;
@@ -1604,7 +1616,7 @@
     $("task-workspace").hidden = !taskViews.has(view);
     $("logs-section").hidden = view !== "history";
     $("settings-section").hidden = view !== "settings";
-    $("channels-section").hidden = view !== "channels";
+    $("channels-section").hidden = !(view === "messages" && state.channelManagerOpen);
     $("product-drafts-section").hidden = view !== "drafts";
     $("task-search").value = state.filters[view].query;
     $("channel-filter").value = state.filters[view].chat;
@@ -2744,7 +2756,7 @@
     if (event.target instanceof HTMLImageElement && event.target.closest(".channel-avatar")) {
       state.failedAvatars.add(event.target.getAttribute("src"));
       renderChannelSwitcher();
-      if (state.view === "channels") renderChannels();
+      if (state.view === "channels" || (state.view === "messages" && state.channelManagerOpen)) renderChannels();
     }
   }, true);
   $("add-channel").addEventListener("click", () => openChannelEditor());
@@ -2951,4 +2963,27 @@
   setView(new URLSearchParams(location.search).get("view"), false);
   void loadConfig();
   void poll();
+
+  const settingsNav = document.getElementById("settings-section-nav");
+  if (settingsNav) {
+    settingsNav.addEventListener("click", (event) => {
+      const btn = event.target.closest(".settings-nav-btn");
+      if (!btn) return;
+      const targetId = btn.dataset.settingsTarget;
+      const target = targetId ? document.getElementById(targetId) : null;
+      settingsNav.querySelectorAll(".settings-nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  function setChannelManagerOpen(open) {
+    state.channelManagerOpen = Boolean(open);
+    const sec = $("channels-section");
+    if (sec) sec.hidden = !(state.view === "messages" && state.channelManagerOpen);
+    document.body.classList.toggle("channel-manager-open", state.view === "messages" && state.channelManagerOpen);
+    renderHeader();
+    if (state.channelManagerOpen) renderChannels();
+  }
+  $("toggle-channel-manager")?.addEventListener("click", () => setChannelManagerOpen(!state.channelManagerOpen));
+  $("close-channel-manager")?.addEventListener("click", () => setChannelManagerOpen(false));
 })();

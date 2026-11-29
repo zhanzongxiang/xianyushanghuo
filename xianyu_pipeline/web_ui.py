@@ -352,7 +352,10 @@ def validate_telegram_settings(payload: dict, existing: PipelineConfig) -> None:
         raise ValueError("Telegram API 仅支持抓取一次")
 
 
-def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True,
+                 *, desktop=None) -> None:
+    if desktop is not None and (host != "127.0.0.1" or open_browser):
+        raise ValueError("桌面模式仅允许本机服务且不能自动打开浏览器")
     config_path = Path(config_path).resolve()
     restore_telegram_settings(config_path)
     state = WebState(config_path)
@@ -765,6 +768,9 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             except (ValueError, UnicodeDecodeError) as exc:
                 self.json_response({"message": str(exc)}, 400)
                 return
+            if desktop is not None and desktop.closing.is_set():
+                self.json_response({"message": "程序正在退出，请等待任务保存"}, 409)
+                return
             if path == "/api/telegram-proxy-check":
                 try:
                     if set(arguments) - {"telegram_ghelper_profile", "telegram_api_proxy_url"}:
@@ -1145,6 +1151,9 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 with state.control_lock:
                     if telegram_login.active:
                         self.json_response({"message": "Telegram 正在登录，请完成或关闭登录窗口后再开始任务"}, 409)
+                        return
+                    if desktop is not None and desktop.closing.is_set():
+                        self.json_response({"message": "程序正在退出，请等待任务保存"}, 409)
                         return
                     with state.lock:
                         busy = state.running
@@ -1991,10 +2000,17 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                     state.running = False
 
     server = ThreadingHTTPServer((host, port), Handler)
+    if port == 0:
+        port = server.server_address[1]
+        if Handler.auth is not None:
+            Handler.auth.hosts.difference_update({f"{host}:0", "localhost:0"})
+            Handler.auth.hosts.update({f"{host}:{port}", f"localhost:{port}"})
     if open_browser:
         webbrowser.open(f"http://{host}:{port}/")
     logging.info("界面已启动：http://%s:%s", host, port)
     try:
+        if desktop is not None:
+            desktop.start(server, state)
         server.serve_forever()
     except KeyboardInterrupt:
         pass

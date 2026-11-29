@@ -1,0 +1,607 @@
+# 闲鱼素材流水线：项目扫描与后续开发基线
+
+扫描日期：2026-11-20（Asia/Shanghai）。代码基线：`b3fe40f`。本文供后续开发、维护与交接沿用；功能变化时同步更新。
+
+**分支提示（2026-11-24）**：第 1–11 节是上述提交的历史扫描，不能直接当作当前
+`codex/server-storage` 分支的完整功能清单。当前分支已增加数据库存储、TDLib、
+商品草稿等实现；数据库依赖及本机连接恢复说明见第 12 节，夸克扫码登录更新见第 13–14 节，
+便携构建见第 15 节，Electron 桌面入口、构建与生命周期见第 16 节。
+后续开发还应核对当前代码与测试。
+
+扫描范围：项目入口、全部业务模块、静态页面、配置模板、构建脚本、第三方声明及测试目录。扫描前共有 64 个文件，其中 51 个 Python 文件；包含 22 个 `test_*.py` 模块、6 个 `check_*.py` 脚本。静态统计得到 330 个测试函数定义，**不是实际执行用例数或通过数**。
+
+本文依据仓库代码整理，未连接 Telegram、夸克或翻译服务，未进行账号操作、下载、上传或发布。历史扫描时没有 `.venv`；后续已按当前分支补齐依赖并构建便携包。下列功能属于代码实现盘点，不能替代真实账号验收。现有 README 含多个历史版本说明，发生冲突时应核对当前实现和测试。
+
+## 1. 产品定位与整体架构
+
+项目是面向 Windows 的本地素材工作台：从 Telegram 频道筛选 ZIP/RAR，选择下载、校验、查看配图，将素材上传夸克并生成分享链接，可人工确认中文名称。浏览器只是本地服务的界面，业务和文件操作在 Python 进程执行。
+
+主界面有 7 页：频道消息、下载任务、上传任务、素材库、任务记录、来源频道、设置。
+
+```mermaid
+flowchart TD
+    A[原生 HTML / CSS / JavaScript 工作台] -->|同源 HTTP JSON / 轮询| B[web_ui.py 本地服务与任务调度]
+    B --> C[ChannelDirectory 频道目录]
+    B --> D[ChannelCatalog 消息与封面缓存]
+    B --> E[TelethonTelegramAdapter 下载与媒体请求]
+    E --> F[DownloadScheduler 并发控制]
+    E --> G[ZIP / RAR 校验]
+    G --> H[TransferStore 任务记录与预览]
+    B --> H
+    B --> I[夸克 API / CLI / 网页 / 本地模拟]
+    B --> J[NameTranslator 中文命名]
+    B --> K[日志 / 下载诊断]
+    L[命令行 run_pipeline] --> M[pipeline.py 素材整理]
+    M --> N[manifest.json 待审核候选]
+```
+
+需要区分两条链路：
+
+- **当前工作台链路**：直接管理原始 ZIP/RAR，任务写入 `workbench-tasks.json`，下载、上传分开操作，可开启本轮下载完成后自动上传。
+- **传统流水线链路**：`run_pipeline.py` 默认执行 `pipeline.run_pipeline()`；读取消息、复制素材、展开 ZIP、拆分图片与交付文件，输出 `manifest.json`。`POST /api/run` 也能进入该链路，当前主界面的扫描按钮使用 `/api/download`。
+
+两套记录没有统一的数据模型或自动双向同步，扩展时不能将它们当成同一份任务数据库。
+
+## 2. 构建语言、技术栈与依赖
+
+| 层次 | 当前采用 | 后续沿用方式 |
+| --- | --- | --- |
+| 后端与业务 | Python；类型标注、`dataclass(slots=True)`、`pathlib` | 保持现有 Python 模块组织与类型标注 |
+| Python 版本 | 仓库未声明 `requires-python`；代码使用 `locale.getencoding()` 等接口 | 开发环境按 Python 3.11+ 准备；这是由代码推导的下限，未完成跨版本验证 |
+| HTTP 服务 | 标准库 `ThreadingHTTPServer`、`BaseHTTPRequestHandler` | 沿用现有请求处理、校验及后台任务机制 |
+| 并发 | `threading`、`asyncio`、`ThreadPoolExecutor` | Web 控制锁、Telegram 共享客户端及媒体请求上限继续生效 |
+| 前端 | HTML5、CSS、原生 JavaScript，自执行函数与 DOM 操作 | 直接修改 `static/workbench.*`，无需前端编译 |
+| UI 组件 | 项目自行实现的按钮、列表、筛选器、弹窗、详情栏等 | 复用已有结构、类名、渲染函数和样式变量 |
+| 图标 | 本地 `lucide.js`，文件头标注 **v1.8.0** | 使用 `data-lucide` 和统一 `icons()`；保留授权声明 |
+| 配置与存储 | JSON、JSONL、文件目录 | 保持现有记录兼容；关键 JSON 采用临时文件替换 |
+| 测试 | pytest；Playwright 浏览器验收脚本 | 测试与浏览器验收按改动范围选择 |
+| Windows 启动与构建 | CMD、PowerShell、PyInstaller | 继续提供源码启动和完整目录便携包 |
+
+没有发现 React、Vue、TypeScript、Vite、Webpack、Tailwind、Bootstrap、Ant Design、Element Plus、Flask、FastAPI、Django 或业务数据库/ORM。没有 `package.json`、前端依赖安装流程、依赖锁文件、`pyproject.toml` 或仓库 CI 工作流。Node.js 只在可选夸克 CLI 执行链路中作为外部工具使用，不是前端构建要求。
+
+`requirements.txt` 声明的是范围，不能当成当前机器已安装的精确版本：
+
+| 依赖 | 版本范围 | 用途 |
+| --- | --- | --- |
+| `telethon` | `>=1.36,<2` | Telegram API 登录、频道扫描、文件与图片下载 |
+| `cryptg` | `>=0.5,<0.6` | Telegram 原生加解密加速，便携构建要求启用 |
+| `python-socks[asyncio]` | `>=2,<3` | Telegram 异步代理支持 |
+| `playwright` | `>=1.45,<2` | 夸克网页自动化、历史 Telegram Web 适配和界面验收 |
+| `httpx` | `>=0.28,<0.29` | 夸克 API / OSS 请求、MyMemory 翻译 |
+| `pyinstaller` | `>=6.0,<7` | Windows 目录式便携包 |
+
+`pytest` 被测试使用，但目前没有列入 `requirements.txt`，开发时需额外安装。RAR 校验依赖外部 7-Zip/UnRAR；夸克网页上传依赖外部 Chromium 浏览器；夸克 CLI 依赖单独安装并授权的 CLI，WSL 模式还需要 WSL/Node 环境。
+
+## 3. 目录与模块职责
+
+| 文件或目录 | 职责 |
+| --- | --- |
+| `run_pipeline.py` | 命令行总入口、上传/来源适配器选择、启动工作台、登录和诊断 |
+| `start_ui.cmd` | 切换到程序目录，寻找便携 EXE 或源码虚拟环境，从 8765 起选择可用端口 |
+| `build_portable.ps1` | 加解密自检、PyInstaller 打包、复制模板和启动器、生成分发 ZIP |
+| `package_portable.py` | 按白名单打包，检查模板凭证、运行数据和 ZIP 完整性 |
+| `config/test.example.json` | 工作台/便携包模板，空凭证，默认 `sample_data/` 目录 |
+| `config/pipeline.example.json` | 传统流水线模板，默认 `data/` 目录 |
+| `xianyu_pipeline/config.py` | `PipelineConfig` 字段、路径解析、并发参数校验与上传目标 |
+| `xianyu_pipeline/models.py` | `SourceMessage`、`ProductCandidate`、UTC 时间和候选序列化 |
+| `xianyu_pipeline/web_ui.py` | HTTP 路由、配置保存、校验、任务互斥、媒体入队、上传/命名编排 |
+| `xianyu_pipeline/workbench.py` | `TransferStore`、任务身份、持久化、重启恢复、本地素材导入、预览和快照 |
+| `xianyu_pipeline/adapters.py` | 来源/云存储协议、Telethon 主实现、本地模拟、历史 Telegram Web 和旧夸克适配 |
+| `xianyu_pipeline/download_scheduler.py` | 同一 Telegram 客户端中的文件、分块和后台图片并发限制 |
+| `xianyu_pipeline/archive_validation.py` | RAR 格式检查、调用外部测试程序、分类错误 |
+| `xianyu_pipeline/channel_sources.py` | `ChannelDirectory`；已保存频道列表、账号频道合并、改名/移除/选择 |
+| `xianyu_pipeline/channel_catalog.py` | `ChannelCatalog`；逐频道消息缓存、读取游标、封面及旧缓存迁移 |
+| `xianyu_pipeline/quark_api.py` | 哈希、预上传、秒传、OSS 分片、完成回执、远端核对、改名和分享恢复 |
+| `xianyu_pipeline/quark_cli.py` | WSL/native 命令构造、CLI 事件解析、停止/超时、上传与补取分享 |
+| `xianyu_pipeline/quark_browser.py` | Playwright 上传、文件行定位、生成分享、网页登录与结果确认 |
+| `xianyu_pipeline/browser_profiles.py` | 浏览器路径/版本、专用配置目录、锁和目录版本兼容 |
+| `xianyu_pipeline/browser_download.py` | 历史 Chromium 下载监控、下载事件、取消及超时异常 |
+| `xianyu_pipeline/naming.py` | 中文候选名、内置/自定义术语、在线翻译、名称校验及名称记忆 |
+| `xianyu_pipeline/local_settings.py` | 默认本地配置的 Telegram 账号/网络设置备份、恢复与旧配置迁移 |
+| `xianyu_pipeline/runtime.py` | 日志轮转、浏览器路径验证、加解密后端识别和离线自检 |
+| `xianyu_pipeline/download_diagnostics.py` | 结构化诊断、分块计时、离线分析和 ZIP 导出 |
+| `xianyu_pipeline/admin_auth.py` | 可选单管理员登录、会话、限流和认证请求拦截 |
+| `xianyu_pipeline/pipeline.py` | 传统流水线素材复制、ZIP 展开、图片/交付分类、候选及 manifest |
+| `xianyu_pipeline/__init__.py` | 包入口说明 |
+| `xianyu_pipeline/static/workbench.html` | 7 页共享页面结构及 3 个原生对话框 |
+| `xianyu_pipeline/static/workbench.css` | 全站布局、设计变量、状态、组件和响应式样式 |
+| `xianyu_pipeline/static/workbench.js` | 前端状态、同源请求、增量渲染、筛选选择、表单和事件 |
+| `xianyu_pipeline/static/lucide.js` / `LUCIDE-LICENSE.txt` | 本地图标资源和授权 |
+| `third_party/QuarkPan.LICENSE` | 夸克 API 参考实现的来源、固定修订号及 MIT 声明 |
+| `tests/` | 单元/接口测试和独立验收脚本 |
+
+## 4. 现有功能清单
+
+### 4.1 频道与账号
+
+- 首次 Telegram API 登录：从工作台打开独立终端，交互完成授权并复用本地 session。
+- 配置 API ID/Hash、代理地址、DC 2 地址；界面显示凭证保存状态，Hash 不通过读取接口返回。
+- 获取当前账号已加入的广播频道（包括归档），保存名称、头像、公开用户名或私有频道标识。
+- 账号频道扫描合并去重，保留自定义名称和本轮没有扫描到的已有频道；失败/停止不清空列表。
+- 手动添加公开频道、修改显示名称、移除频道、切换当前来源；当前选中频道必须先切换到其他频道才能移除。私有频道要求当前账号已经有访问权限。
+- 搜索式频道选择器供频道消息页使用；设置和任务筛选共享已保存频道目录。
+- 每个频道独立缓存消息、游标及封面；切换不会删除其他频道缓存或历史任务。
+
+### 4.2 频道消息页
+
+- 通过 API 读取频道主帖中的 ZIP/RAR，不读取评论；默认包含转发帖，可配置排除。
+- 显示文件名、文件大小、消息 ID、正文、时间、来源及封面；支持关键词搜索、多选下载和读取更早消息。
+- 识别文件系列与分卷信息用于提示；这不是自动合并分卷功能。
+- 每轮返回 1–100 条压缩包消息，默认 100；原始消息扫描上限为 `max(telegram_scan_limit, channel_message_limit * 10)`，现有参数上限使其最多 1000。
+- 扫描过程中分批更新消息；显示连接、扫描、配图、结束/失败/取消状态及耗时。
+- 列表封面缓存与按需高清图分开管理；支持放大缩小、最大尺寸图、失败重试和缓存复用。
+- 读取消息列表不会下载压缩包；文件必须经下载操作入队。扫描过程中允许继续提交文件/图片请求。
+
+### 4.3 下载与完整性校验
+
+- 两种入口：下载页“扫描并下载”，或频道消息页勾选后下载；失败/取消/中断任务可重试。
+- 默认同时下载 2 个文件，每个至少 8 MiB 的大文件默认 4 路分块；分块请求大小为 512 KiB。
+- 所有文件分块和图片共享最多 8 个媒体请求；后台预览平时最多 4 路，有文件任务时新后台配图降至 1 路。
+- 同一轮复用 Telegram 客户端与授权，不为并发下载复制 session。
+- 下载页显示真实已传字节、速度、剩余时间、校验阶段及错误；进度超过 5 秒没有更新时快照清零速度。
+- 下载启动/无进展和传输总时限可控；停止等待写入结束后保留非空片段到 `.unverified`。
+- ZIP 使用内容 CRC 校验；RAR 检查签名后调用外部工具测试，区分缺少工具、密码、缺失分卷、损坏和超时。
+- 完整性检查失败不作为正常完成文件上传；已有同名文件不直接覆盖。
+- 列表队列单文件失败不阻断其他已提交文件；扫描批次失败会结束该批次并取消其他写入。
+- 不支持断点续传；重试会重新下载，不会续接隔离的片段。
+
+### 4.4 图片、详情与素材库
+
+- 优先关联压缩包紧邻前一条照片或同组图集，最多 5 张，记录图片来源及消息 ID。
+- 遇到文字、文件、视频、链接预览等边界不跨越；“相邻”是自动关联规则，不能作为图片归属证明。
+- 图片失败不阻止文件下载，依次尝试附件缩略图及 ZIP 内图片；RAR 不必解压即可使用 Telegram 前置图集。
+- ZIP 预览最多 3 张，每张上限 8 MiB、压缩比上限 200，排除加密条目并检查图片实际格式；以自生成文件名写入 `.previews`。
+- 右侧详情展示图片切换、文件/来源/本地路径、校验和传输状态，可复制信息、打开来源、打开本地目录或分享链接。
+- 素材库基于“已下载完成”的工作台任务筛选，不是独立数据库；可按校验状态及分享状态筛选。
+- 启动时自动导入下载目录顶层尚未登记的 ZIP/RAR，并标记待校验；隐藏暂存目录不作为素材导入。
+
+### 4.5 上传与分享
+
+| 上传方式 | 能力及边界 |
+| --- | --- |
+| `local` | 将文件复制到本地模拟目录，用于离线验收；不产生真实夸克分享 |
+| `quark_api` | Cookie/FID 配置检查，MD5/SHA1、预上传、哈希提交/秒传、流式分片、合并、完成回执、核对文件、生成分享；默认 2 文件并发，可设 1–3 |
+| `quark_cli` | WSL 或 native 执行外部 CLI，解析上传进度，登录/检查账号，创建或补取分享；文件串行处理 |
+| `quark_browser` | 使用专用浏览器目录，通过网页选择器上传和生成分享；只显示可确认的阶段，文件串行处理 |
+
+- 一次选择 1–100 个已下载素材上传，上传前再次校验 ZIP/RAR；本地模拟完成的素材可再选择真实夸克上传方式。
+- API 上传同批次同名检测；远端同名仅在内容检查通过时复用，避免只凭名称覆盖/复用。
+- API 每个文件按服务器返回分片大小顺序上传分片；失败分片最多重试 2 次。进度区分哈希、核对、上传、合并、改名和分享阶段。
+- `link_pending` 表示上传结果或分享待确认，后续调用 `share_existing()`；沿用原上传方式、目标目录、文件名、FID/任务 ID/哈希，不重新发送文件内容。
+- API 支持根据原任务完成回执恢复 FID，并处理回执中的 Base64 哈希；没有原任务/FID 的同名文件需要内容验证。
+- 可开启本轮下载完成后自动上传，处理该轮完成队列；它不是独立的定时后台监听服务。
+- 分享有效期配置为永久、1、7、30 天；API/网页使用 `quark_share_expire_days`，CLI 使用其自身的 `quark_cli_share_expired_type` / `quark_cli_share_url_type`。
+- 未完成 API 分片不支持跨重启续传。夸克 API 是网页内部接口适配，依赖接口与账号状态；本次没有验证真实账号。
+
+### 4.6 中文命名
+
+- 上传任务/素材库可打开命名弹窗，最多 100 条；生成候选、对照原名和图片编辑、保存草稿、确认应用。
+- 使用已确认名称记忆、自定义术语、内置作品/角色别名和模型术语；可选仅本地或 MyMemory 在线翻译。
+- 已匹配术语固定保留，只把其余原文片段发送在线服务；失败或无有效进展的片段保留原文，成功片段可保留。
+- 内置作品/角色别名目前主要包含《命运石之门》和牧濑红莉栖相关英文写法，不能视为完整作品数据库。
+- 遇到已识别作品/角色旁的单个未知英文标签会保留，提示未识别，不猜测作者/品牌音译。
+- 保留 ZIP/RAR 扩展名、版本、比例、模型格式和分卷标识；检查 Windows 非法/保留文件名和 240 字节长度限制。
+- 生成候选或保存草稿不改云端；确认后，已通过夸克 API 上传的素材按 FID 在原目录改名并重建分享；待上传素材保存确认名称，后续 API 上传时应用。
+- 原始文件名、任务 ID、本地文件及哈希继续保留，云端名称单独记录；冲突不覆盖，失败单独显示可重试。
+- 不提供识图、网络检索或自动语义核实；命名记忆按原文件名的不区分大小写键保存。
+
+### 4.7 任务记录、设置与诊断
+
+- 下载/上传/素材库/历史任务支持状态、关键词、来源筛选，多选和统计；任务刷新、重启后保留。
+- 重启将活动下载改为 `interrupted`，上传中改为 `link_pending`，进行中的命名改为 `failed`。
+- 设置分为来源与获取、浏览器与下载、上传与存储、中文命名；配置保存及主任务启动受控制锁保护。
+- 任务运行中不能修改配置或频道；切换下载目录要求绝对路径和可写性，原文件不搬迁，历史任务仍使用原保存目录。
+- Hash/Cookie 留空保存保留旧值；前端掩码不能成为新凭证。默认 `test.local.json` 支持当前 Windows 用户的 Telegram 设置恢复。
+- 显示磁盘剩余空间、连接/忙碌状态和错误；日志区支持跟随、复制、手动刷新。
+- 内存日志最多 500 条；普通日志单文件 5 MiB、5 份备份；下载诊断 JSONL 单文件 5 MiB、3 份备份。
+- 下载诊断记录分块排队/等待/写盘、首字节、速度、DC、sender、进度回调等；可导出 ZIP（包含分析文本/JSON），也可命令行离线分析。
+- `--download-check` 可离线检查 cryptg/OpenSSL/Python 后端及加解密一致性；不是实际网络速度测试。
+
+### 4.8 可选管理员登录
+
+`admin_auth.py` 已接入工作台，但默认不启用。设置 `WORKBENCH_AUTH_FILE` 后读取包含 `username`、`password_hash` 的凭证文件，使用 scrypt 校验密码，提供 `/login`、`/api/auth/login`、`/api/auth/logout`。
+
+支持内存会话（8 小时）、最多 32 个会话、按来源地址限制登录尝试（15 分钟内最多 5 次）、HttpOnly/SameSite Cookie、同源请求校验及登出。`WORKBENCH_ALLOWED_HOSTS` 和 `WORKBENCH_SECURE_COOKIE` 调整认证层行为；这不是多用户系统。
+
+**已知代码限制**：业务 `do_POST` 仍额外检查本机 host 和 HTTP Origin，没有完全沿用认证层的允许主机/HTTPS 配置。因此不能仅设置上述环境变量就认为远程域名或 HTTPS 写操作已支持；后续做服务器部署时需统一两层校验并补专项测试。
+
+### 4.9 传统流水线与保留代码
+
+- `LocalTelegramAdapter` 从本地 inbox 顶层读取文件并组成一条模拟消息；`pipeline.py` 复制允许类型的附件、展开 ZIP、分离图片与交付文件、生成标题及警告。
+- ZIP 展开有路径越界检查。候选 ID 的 `fingerprint()` 基于文件名和大小，**不是文件内容哈希**。
+- 只有存在交付文件且没有警告时才调用上传，当前只选第一个交付文件；候选及警告追加到 `manifest.json`。
+- `require_manual_review` 和 `make_sfx` 等配置保留，但没有完整人工审批状态流或 EXE 自解压生成实现；不能因配置字段存在而宣称功能已实现。
+- `TelegramBrowserAdapter`、相关浏览器下载监控和历史验收脚本仍在仓库中，但当前工作台及命令行主入口要求 Telegram API + 单次模式。
+- 旧 `upload_provider="quark"` 的适配器保留兼容/注入接口，不是当前设置页可用的真实上传实现。
+- 当前没有闲鱼账号登录、商品自动发布、订单/交易管理、自动定价、定时巡检或自动持续抓取功能。
+
+## 5. 界面组件与交互约定
+
+组件由 `workbench.html`、`workbench.css`、`workbench.js` 共同组成，没有外部完整 UI 组件库。
+
+| 可复用部分 | 现有结构/入口 |
+| --- | --- |
+| 左侧导航和页面切换 | `views`、`setView()`、`?view=`、`history.pushState` / `popstate` |
+| 主按钮/图标按钮/文字按钮 | `.primary`、`.danger-button`、`.icon-button`、`.text-button` |
+| 状态筛选、搜索、多选 | `renderFilters()`、`filteredTasks()`、`renderSelection()` |
+| 任务列表与统计 | `createRow()`、`updateRow()`、`renderList()`、`renderMetrics()` |
+| 右侧详情 | `renderInspector()`、`inspect()`、`closeInspector()` |
+| 频道消息、加载阶段 | `renderCatalog()`、`renderChannelLoading()` |
+| 可搜索频道选择器 | `renderChannelOptions()`、`openChannelPicker()`，listbox/combobox 语义 |
+| 图片放大弹窗 | `channel-preview-dialog`、`openChannelPreview()`、`loadChannelFullImage()` |
+| 命名弹窗 | `naming-dialog`、`openNaming()`、`namingAction()` |
+| 频道编辑弹窗 | `channel-editor-dialog`、`openChannelEditor()` |
+| 表单保存和验证 | `formFields`、`loadConfig()`、`validate()`、`values()`、`saveConfig()` |
+| 错误、通知和日志 | `setError()`、`notice()`、`renderLogs()` |
+| 通用工具 | `request()`、`post()`、`escape()`、`safeURL()`、`icons()` |
+
+设计变量：主文字 `--ink: #252c2e`、次文字 `--muted: #68777d`、边框 `--line: #e5eaeb`、主绿 `--green: #238267`、浅绿 `--mint: #f1f8f4`、错误 `--red: #b34f4e`、警告 `--amber: #946a22`。字体使用 Segoe UI / Microsoft YaHei；沿用深色侧栏、浅色工作区及现有响应式布局。
+
+前端约定：
+
+1. `state` 中的 `Map` / `Set` 维护任务、DOM 行、选择、筛选、图片及表单状态。按稳定任务 ID 更新行，轮询不能覆盖未保存输入、选择、滚动和焦点。
+2. 同源 JSON 请求统一走 `request()` / `post()`；请求超时 15 秒。常规轮询 2 秒、媒体队列活动时 1 秒、页面隐藏时 10 秒；当前不使用 WebSocket/SSE。
+3. 可变文本写入 HTML 前使用 `escape()`，外链经过 `safeURL()` / `externalURL()`，图标用 `icons()` 初始化。
+4. 保留原生 `dialog`、aria 属性、状态播报、键盘操作、焦点返回、空状态和错误重试。保留既有选择器以兼容界面验收脚本。
+5. 新增字段时同时检查前端字段分组、表单验证、后端允许字段、`PipelineConfig`、配置模板与秘密字段回显策略。
+
+## 6. 持久化与状态契约
+
+以下位置相对于配置解析后的目录；不要将它们写死为某台电脑的绝对路径。
+
+| 路径/位置 | 内容与约定 |
+| --- | --- |
+| 源码 `config/test.local.json` / 便携包 `test.local.json` | 本机配置与凭证，不能提交或分发 |
+| `inbox_dir/` | 下载完成的原始压缩包；工作台也可导入顶层历史文件 |
+| `inbox_dir/.telegram-api-downloads/` | API 下载暂存 |
+| `inbox_dir/.unverified/` | 非空未完成/校验失败片段，不能直接作为已完成素材上传 |
+| `inbox_dir/.previews/` | 工作台从 ZIP 生成的有限预览 |
+| `output_dir/workbench-tasks.json` | 下载、上传、命名和原存储目录记录 |
+| `output_dir/channels.json` | 已保存频道目录 |
+| `output_dir/.channel-catalog/<channel-key>.json` | 每频道消息、封面信息和游标 |
+| `output_dir/channel-catalog.json` | 旧单文件缓存，访问相应频道时兼容迁移 |
+| `output_dir/.channel-previews/` / `.channel-avatars/` | 频道列表封面/高清缓存及账号频道头像 |
+| `output_dir/name-memory.json` | 人工确认的名称记忆 |
+| `output_dir/logs/pipeline.log` | 普通运行日志及轮转文件 |
+| `output_dir/logs/download-diagnostics.jsonl` | 结构化下载诊断及轮转文件 |
+| `output_dir/manifest.json` | 传统流水线的商品候选 |
+| `output_dir/cloud_fixture/` | 本地模拟上传结果 |
+| `work_dir/message_<id>/` | 传统流水线复制/展开素材的工作目录 |
+| `%LOCALAPPDATA%/XianYuMaterialPipeline/telegram-settings.json` | 默认配置名下共享的 Telegram API/网络设置，含凭证 |
+| `%LOCALAPPDATA%/XianYuMaterialPipeline/telegram_api.session` | 模板默认 session 路径的用户级落点 |
+| 配置的浏览器 profile 目录 | 专用浏览器登录状态、版本信息和占用锁 |
+
+`config/` 中配置的相对路径以项目根为基准；其他位置的配置以配置文件父目录为基准。`sample_data/telegram.session` 默认路径在 Windows 上迁移到用户级目录；显式自定义路径继续遵循配置。共享设置恢复仅用于文件名 `test.local.json`，不覆盖已有完整账号配置，也不迁移其他业务设置。
+
+任务身份使用 `sha256(channel_key + ':' + message_id + ':' + original_filename)[:24]`。必须保留原文件名作为身份的一部分；中文名和云端名不能替换该身份。存储字段 `storage_root` 绑定任务原目录，`upload_*` 绑定原上传，避免更换目录后错误读取/重复上传。
+
+| 状态类型 | 现有值 |
+| --- | --- |
+| 下载 | `queued`、`downloading`、`validating`、`completed`、`failed`、`cancelled`、`interrupted` |
+| 上传 | `waiting`、`uploading`、`link_pending`、`completed`、`local`、`failed` |
+| 命名 | `idle`、`generating`、`review`、`approved`、`applying`、`completed`、`failed` |
+| 校验 | `pending`、`passed`；失败原因主要通过任务状态/错误表达 |
+
+关键 JSON 写入沿用锁、临时文件及替换方式；更新旧记录时给新字段补默认值。注意传统 `manifest.json` 当前为直接写入，不能笼统认为仓库所有文件都有原子保存保护。
+
+## 7. HTTP 接口索引
+
+所有路由位于 `web_ui.py`，认证入口位于 `admin_auth.py`。默认服务为 `127.0.0.1:8765`，启动器可能选择后续端口。
+
+| 方法 | 路由 | 功能/主要参数 |
+| --- | --- | --- |
+| GET | `/` | 工作台 HTML，`?view=` 由前端解释 |
+| GET | `/static/workbench.css`、`/static/workbench.js`、`/static/lucide.js` | 白名单静态资源 |
+| GET / POST | `/api/config` | 读取非秘密配置 / 保存允许字段 |
+| GET | `/api/workbench` | 任务、磁盘、目标目录及运行状态快照 |
+| GET | `/api/logs` | 最近日志与运行状态 |
+| GET | `/api/download-diagnostics/export` | 下载诊断 ZIP |
+| GET / POST | `/api/channels` | 读取频道列表 / 添加 `{url, name}` |
+| POST | `/api/channels/select` | 切换 `{key}` |
+| POST | `/api/channels/rename` | 改名 `{key, name}` |
+| POST | `/api/channels/remove` | 移除 `{key}` |
+| GET | `/api/telegram-channels` | 账号频道扫描状态及统计 |
+| POST | `/api/telegram-channels-scan` | 扫描账号频道，空对象参数 |
+| POST | `/api/telegram-channels/select` | 保留的频道选择别名，参数 `{key}` |
+| GET | `/api/channel-messages` | 当前频道的消息缓存 |
+| POST | `/api/channel-scan` | 获取频道消息，`{older: boolean}` |
+| POST | `/api/channel-download` | 下载当前缓存消息，`{ids: [message_id]}`，最多 20 个 |
+| POST | `/api/channel-cover` | 获取高清/最大图，`{id, original?, prefetch?}` |
+| GET | `/api/channel-preview/<message_id>`、`/api/channel-full-preview/<message_id>` | 当前频道封面/高清图 |
+| GET | `/api/channel-avatar/<id>` | 保存的频道头像 |
+| GET | `/api/preview/<task_id>/<index>` | 任务图片，限制在任务存储目录内 |
+| POST | `/api/download` | 按当前配置扫描并下载 |
+| POST | `/api/retry` | 重试下载 `{id: task_id}` |
+| POST | `/api/upload` | 上传或核对待确认任务 `{ids: [task_id]}`，最多 100 个 |
+| POST | `/api/names/generate`、`/api/names/apply` | 生成/确认应用名称，`{ids: [task_id]}`，最多 100 个 |
+| POST | `/api/names/save` | 保存草稿 `{entries: [{id, name}]}`，最多 100 条 |
+| POST | `/api/open-downloads`、`/api/open-task` | 打开下载目录/任务目录，后者传 `{id}` |
+| POST | `/api/stop` | 请求停止当前任务 |
+| POST | `/api/telegram-api-login` | 交互登录 Telegram |
+| POST | `/api/quark-api-check` | 检查 API Cookie 和目标目录 |
+| POST | `/api/quark-cli-login`、`/api/quark-cli-check` | CLI 登录/检查 |
+| POST | `/api/quark-login`、`/api/browser-check` | 夸克网页登录/浏览器检查 |
+| POST | `/api/run` | 传统完整流水线 |
+| GET | `/login` | 启用认证时的登录页 |
+| POST | `/api/auth/login`、`/api/auth/logout` | 启用认证时登录 `{username, password}` / 登出 |
+
+普通 JSON 请求体最大 65536 字节；认证登录请求最大 4096 字节。业务任务通常先返回“任务已启动/加入队列”，最终结果由轮询读取，HTTP 成功不等于下载或上传成功。参数错误通常为 400，任务冲突为 409，主机/同源限制为 403；不存在资源为 404。
+
+主任务通常互斥，唯一受控例外是已打开的频道媒体队列允许追加下载/图片。队列未完成请求上限 40，以 `(kind, message_id)` 去重；主动高清请求优先于后台预取。修改接口时必须保留服务端校验，不能只依赖按钮禁用。
+
+## 8. 主要配置基线
+
+完整字段以 `PipelineConfig` 为准；页面可编辑字段以 `config_payload()`、POST 允许字段和前端 `formFields` 为准，三者并不完全相同。
+
+| 配置 | 默认/范围/用途 |
+| --- | --- |
+| `telegram_access_mode` / `telegram_run_mode` | 当前入口限定 `api` / `once` |
+| `source_channel_url` / `source_chat` / `fetch_mode` / `message_ids` | 工作台保存统一为 URL、空 chat、`recent`、空 ID 列表；CLI/适配器仍保留按 ID 模式 |
+| `recent_message_limit` | 默认 20；适配器取 1–100 个有效压缩包消息 |
+| `channel_message_limit` / `telegram_scan_limit` | 默认 100 / 200；前者 1–100，后者有效扫描参数 1–1000 |
+| `exclude_forwarded_posts` | 默认 false |
+| `telegram_api_id` / `telegram_api_hash` | 正整数 ID / 32 位十六进制 Hash；模板为空凭证 |
+| `telegram_api_proxy_url` / `telegram_api_dc2_server` | 代理仅接受不带账号密码的 `socks5://主机:端口` 或 `http://主机:端口`；DC 2 地址只接受空值或 `149.154.167.50:443` |
+| `telegram_session` | 默认会话路径，可按模板迁移到 Windows 用户目录 |
+| `inbox_dir` / `work_dir` / `output_dir` | 下载 / 传统工作目录 / 任务缓存与日志；界面只开放下载目录修改 |
+| `download_file_concurrency` / `download_workers` | 默认 2 / 4，范围 1–2 / 1–8 |
+| `download_start_timeout_seconds` / `download_transfer_timeout_seconds` | 默认 180 / 3600 秒；Web 校验范围 1–86400 / 1–604800 |
+| `archive_test_executable_path` / `archive_test_timeout_seconds` | RAR 测试工具路径 / 默认 600 秒 |
+| `upload_provider` / `auto_upload_after_download` | 默认 `local` / false |
+| `quark_cookie` / `quark_api_parent_fid` | API 凭证 / 默认根目录 `0` |
+| `quark_api_file_concurrency` / `quark_api_timeout_seconds` | 默认 2 / 60；范围 1–3 / 10–600 |
+| `quark_share_expire_days` | 类默认及测试模板为 7；流水线模板为 0；允许 0、1、7、30 |
+| `quark_folder_url` / `browser_executable_path` | 网页目标文件夹 / 浏览器绝对路径 |
+| `quark_browser_profile` / `quark_headless` / `quark_timeout_seconds` | 浏览器专用目录 / 类默认 true、测试模板 false / 默认 180 秒 |
+| `quark_*_selector` | 网页上传、文件行、分享创建、链接及目录就绪选择器，依赖实际页面 |
+| `quark_cli_mode` / `quark_cli_executable_path` | 默认 `wsl` / `wsl.exe`，可选 `native` |
+| `quark_cli_wsl_distribution` / `quark_cli_node_command` / `quark_cli_script_path` | 外部 CLI 运行环境 |
+| `quark_cli_parent_fid` / `quark_cli_timeout_seconds` | 空值使用 CLI 默认目录 / 默认 3600 秒 |
+| `quark_cli_share_expired_type` / `quark_cli_share_url_type` | CLI 分享参数，均默认 1 |
+| `rename_translation_provider` / `rename_glossary` | 默认 `mymemory`，可选 `local`；术语每行 `英文=中文` |
+| `cloud_folder` / `allowed_file_extensions` | 传统流水线/本地模拟参数，不等于工作台 ZIP/RAR 范围 |
+| `telegram_browser_*`、`telegram_*_selector`、`download_start_grace_seconds` | 历史 Web 下载配置，保留兼容，不代表主入口支持 Web 抓取 |
+| `make_sfx` / `allow_executable` / `require_manual_review` | 默认 false / false / true；实现边界见 4.9 |
+
+模板值与类默认值有差异，新增字段必须逐个检查两个模板，不能只修改其中一处。
+
+## 9. 启动、测试与构建
+
+以下命令在项目根目录的 PowerShell 执行。需要先安装可用的 Python 3.11+；若没有 `py` 启动器，可用实际 Python 路径替代第一条命令。
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install pytest
+if (-not (Test-Path config\test.local.json)) {
+    Copy-Item config\test.example.json config\test.local.json
+}
+.\.venv\Scripts\python.exe run_pipeline.py --config config\test.local.json --web-ui
+```
+
+日常可执行 `start_ui.cmd`；源码分支要求 `.venv` 已准备好。首次账号配置通过界面完成，空凭证模板不具备在线扫描能力。
+
+入口支持：`--config`、`--web-ui`、`--web-port`、`--no-open-browser`、`--telegram-api-login`、`--quark-login`、`--quark-api-check`、`--browser-check`、`--download-check`、`--analyze-downloads LOG_DIR`。当前没有命令行 `--host` 参数。
+
+```powershell
+# 离线加解密自检
+.\.venv\Scripts\python.exe run_pipeline.py --download-check
+# 测试；某些浏览器/外部工具相关用例按环境跳过
+.\.venv\Scripts\python.exe -m pytest tests -q
+# 浏览器验收：按本机实际安装位置设置
+$env:BROWSER_TEST_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+.\.venv\Scripts\python.exe tests\check_workbench_ui.py
+.\.venv\Scripts\python.exe tests\check_channel_ui.py
+.\.venv\Scripts\python.exe tests\check_channel_picker_ui.py
+# 离线分析现有下载诊断
+.\.venv\Scripts\python.exe run_pipeline.py --analyze-downloads sample_data\output\logs
+# 便携构建
+.\build_portable.ps1
+```
+
+测试覆盖按模块分组如下：
+
+| 测试 | 关注范围 |
+| --- | --- |
+| `test_pipeline.py` | 素材流水线及历史适配行为 |
+| `test_telegram_api.py`、`test_download_acceleration.py`、`test_transfer_events.py` | API 下载、分块并发、取消、事件和进度 |
+| `test_downloads.py`、`test_browser_profiles.py` | 下载校验、历史浏览器监控、profile 兼容 |
+| `test_telegram_previews.py` | 相邻照片/图集关联及回退 |
+| `test_channel_catalog.py`、`test_channel_loading.py`、`test_channel_media.py` | 缓存、渐进加载、高清图及媒体队列 |
+| `test_channel_sources.py`、`test_joined_channels.py` | 来源列表、账号频道合并与保存 |
+| `test_workbench.py`、`test_workbench_actions.py`、`test_web_api.py` | 任务记录、操作编排、API 校验与设置 |
+| `test_quark_api.py`、`test_quark_cli.py`、`test_quark_stages.py` | 三种夸克实现及上传恢复 |
+| `test_naming.py` | 术语、翻译、名称保护与记忆 |
+| `test_download_diagnostics.py` | 日志、耗时分析及导出 |
+| `test_local_settings.py`、`test_package_portable.py` | 本机配置恢复与分发包 |
+
+独立脚本：`check_workbench_ui.py` 验收综合界面；`check_channel_ui.py` 验收频道页；`check_channel_picker_ui.py` 验收频道选择器；`check_ui_browser.py` 是综合界面检查的兼容入口；`check_portable.py` 检查已构建 EXE；`check_live_scan.py` 是访问真实历史 Telegram Web 登录态的诊断脚本，不应作为当前 API 主链路的离线测试。
+
+当前测试目录没有独立的管理员认证测试文件；后续调整认证或远程部署行为时需要补充对应验证。
+
+构建脚本当前版本名固定为 `XianYuMaterialPipeline_v56_tdlib_download`，产物在 `outputs/`。使用 `--onedir`，必须保留 EXE 与 `_internal` 整个目录。构建收集 Playwright、cryptg、TDLib、数据库驱动、静态资源及第三方声明，但不打包 Chromium、夸克 CLI、账号会话或真实凭证。已有同名输出/ZIP 时构建主动拒绝覆盖，发新版需更新版本名。源码发生新功能变化不代表该版本名已同步更新。
+
+## 10. 后续开发必须保留的约定
+
+1. 默认延续 Python + 标准库 HTTP + 原生前端 + Lucide 的架构。常规功能迭代不顺带引入新的前端框架、UI 库或数据库；确需迁移时先说明数据及打包影响。
+2. 复用来源、频道目录/缓存、任务存储、上传适配器和命名模块的职责，不把业务堆进前端或复制一套独立状态。
+3. 下载成功必须以文件完成和校验通过为依据；未知速度/进度诚实显示未知。失败残片不升级为正常素材，不覆盖同名已有文件。
+4. 保留下载总请求上限、文件并发、队列去重、停止/取消和共享 session 约束；不能只提高单个并发数而忽略全局限制。
+5. `link_pending` 必须核对原上传并补取分享，不能自动重传。保存并沿用原 provider、target、FID、任务 ID、哈希与文件名。
+6. 生成中文名、保存草稿、确认应用继续分开；中文名不改变原任务身份/本地文件，云端改名后需要核对并更新分享。
+7. 新字段同时处理旧记录默认值、配置模板、前后端校验与接口输出；保留频道缓存和本机设置迁移能力。
+8. API Hash、Cookie、session、登录 profile、本机配置、运行数据和构建目录不提交、不进入示例与分发包。新增凭证字段同步调整返回值、日志和打包检查。
+9. 本地服务路径/主机/同源验证继续存在；预览必须限定在记录所属目录内。界面新增内容使用现有转义与链接验证函数。
+10. 测试按变化范围选择；界面改动补浏览器验收，网络适配改动覆盖超时、取消、失败及恢复。记录真实执行结果、跳过项和未做的账号验证。
+11. UI 仅维护单一工作台状态，轮询不能破坏用户编辑。继续提供错误、空状态、键盘操作和焦点返回。
+12. 更新功能时同步本文、相关 README/测试说明与 `AGENTS.md`。历史版本描述需显式标注，不能当成当前能力。
+
+## 11. 常见需求从哪里改
+
+| 需求 | 优先位置 | 联动检查 |
+| --- | --- | --- |
+| 页面/组件样式 | `static/workbench.html/css/js` | 选择器、响应式、键盘及浏览器验收 |
+| 新增设置 | `config.py`、`web_ui.py`、两个配置模板、前端字段分组 | 默认值、范围、密钥回显、旧配置恢复 |
+| Telegram 下载/加速 | `adapters.py`、`download_scheduler.py` | 全局并发、取消、隔离、校验与诊断 |
+| 频道管理/读取 | `channel_sources.py`、`channel_catalog.py`、`web_ui.py` | 去重、自定义名、频道隔离、缓存迁移 |
+| 上传/分享恢复 | 对应 `quark_*.py`、`web_ui.py`、`workbench.py` | 原目标、重复上传、状态持久化和本地文件变化 |
+| 中文命名 | `naming.py`、`quark_api.py`、前端命名弹窗 | 原名身份、保护标记、冲突、草稿/确认边界 |
+| 历史任务/文件路径 | `workbench.py` | 旧记录兼容、换目录、路径限制 |
+| 日志/性能定位 | `runtime.py`、`download_diagnostics.py`、下载事件 | 脱敏、轮转及离线导出 |
+| 登录/远程访问 | `admin_auth.py`、`web_ui.py` | 两层 Host/Origin 策略一致性，新增专项测试 |
+| 打包/跨版本升级 | `build_portable.ps1`、`package_portable.py`、`local_settings.py` | 空模板、全部静态资源/声明、原生扩展及旧数据保留 |
+
+本次交付仅新增开发基线和后续开发入口说明，没有修改上述业务行为。
+
+## 12. 2026-11-24 当前分支与本机数据库环境补充
+
+当前分支为 `codex/server-storage`。此前源码虚拟环境缺少该分支新增的依赖，
+导致导入 `web_ui.py` 时出现 `ModuleNotFoundError: sqlalchemy`；
+已按当前 `requirements.txt` 补齐依赖并验证工作台启动。当前运行依赖还包括
+`tdjson==1.8.69`、`qrcode[pil]`、`SQLAlchemy`、`psycopg[binary]` 与 `PyMySQL[rsa]`，
+精确约束以当前依赖文件为准。数据库功能已有实现，第 2 节“没有业务数据库/ORM”
+仅描述旧扫描提交。
+
+`database_storage.py` 使用 SQLAlchemy 连接 PostgreSQL 或 MySQL，
+`server_sync.py` 管理本机缓存、持久同步队列及冲突；
+`deploy/README.md` 说明连接方式，`deploy/server-mysql-status.md` 记录实际服务器环境。
+`POST /api/data-check` 仅执行连接检查，成功不代表待同步项及冲突已经清空；
+`GET /api/data-sync` 提供实际同步状态、最后成功时间与冲突信息。
+
+此电脑已配置 MySQL `127.0.0.1:13306`，由专用 SSH 用户通过密钥转发到
+服务器 `127.0.0.1:3306`。`start_ui.cmd` 调用 `start_database_tunnel.ps1`
+启动并维护隧道。配置和密钥位于当前 Windows 用户的本地应用目录，
+不应复制到仓库、示例模板或分发包。重新克隆仓库不会恢复这些电脑专属文件。
+服务器 root 密码仅用于本次配置，不作为应用运行凭据保存。
+
+本次连接验证包括真实数据库 `SELECT 1`、工作台连接检查以及隧道中断后的自动恢复，
+未运行 pytest，也未执行 Telegram 下载、夸克上传或商品发布。
+
+## 13. 2026-11-25 夸克扫码登录更新
+
+当前分支已从 `21b4060` 更新到远程提交 `a7433f1`，新增
+`quark_login.py`，通过专用浏览器会话获取适用于夸克 API 的 Cookie。
+`POST /api/quark-login` 现在同时支持 `quark_api` 与 `quark_browser`；
+API 模式会打开官方登录窗口，等待扫码，并在根目录读取验证成功后保存到本机配置，
+已有有效会话可直接复用。网页上传模式保留原登录流程。
+
+API 设置允许先保存空 Cookie；实际上传、目录读取和账号检查仍要求有效凭证。
+前端通过 `/api/workbench` 的 `quark_login` 字段显示打开、等待、验证、完成、
+取消或失败状态。等待上限约 5 分钟，关闭窗口或停止任务会取消；
+失败、取消或验证后停止均保留原 Cookie。凭证不通过配置读取接口或状态返回。
+此次更新未改变运行依赖。
+
+本次实际验证：
+
+- 在项目虚拟环境补装 pytest，执行 `test_quark_login.py`、`test_quark_api.py`、
+  `test_quark_folders.py`、`test_web_api.py` 与 `test_workbench_actions.py`：
+  270 项通过、1 项因未设置 `BROWSER_TEST_PATH` 跳过；指定本机 Edge 路径后单独补跑
+  `test_real_browser_check_api_without_channel` 通过，合计 271 项通过。
+- 使用本机 Edge 执行 `check_quark_login_ui.py` 与 `check_quark_folders_ui.py`，
+  桌面、手机及 320px 窄屏检查均通过；使用临时配置及模拟账号接口。
+- 未运行全量 pytest、其余界面验收或便携包构建；未执行真实账号扫码、
+  Telegram 下载、夸克上传或商品发布。
+
+## 14. 2026-11-25 夸克登录窗口与反馈修复
+
+当前分支已从 `a7433f1` 快进更新到远程提交 `3bf0dc7`。
+登录前会激活夸克页面，并尝试恢复已最小化的浏览器窗口；
+窗口恢复异常仅记录错误类型，继续尝试激活页面，不输出凭证。
+点击“夸克扫码登录”后立即显示请求状态，浏览器路径、表单校验和接口错误
+同步显示在登录按钮旁。配置未修改时直接使用已保存设置，不再重复保存整份配置；
+有未保存改动时仍先校验和保存。此次更新未改变运行依赖。
+
+本次实际验证：
+
+- 指定本机 Edge 路径，执行 `test_quark_login.py`、`test_quark_api.py`、
+  `test_quark_folders.py`、`test_web_api.py` 与 `test_workbench_actions.py`：
+  275 项通过，无跳过。
+- 使用本机 Edge 执行 `check_quark_login_ui.py` 与 `check_quark_folders_ui.py`，
+  桌面（1360×880）、手机（390×844）及窄屏（320×720）均通过；
+  使用临时配置及模拟账号接口。
+- 未运行全量 pytest、其余界面验收或便携包构建；未执行真实账号扫码、
+  Telegram 下载、夸克上传或商品发布。
+
+## 15. 2026-11-29 便携版构建验证
+
+基于当前工作目录（包括本地界面改动）执行 `build_portable.ps1`，生成
+`outputs/XianYuMaterialPipeline_v56_tdlib_download/` 及同名 ZIP。目录约 226 MiB，
+ZIP 约 94 MiB。构建前的 cryptg 与 TDLib 自检、构建后的 EXE TDLib 自检通过。
+使用临时配置和本机 Edge 执行 `tests/check_portable.py`，覆盖 EXE 启动、浏览器检查、
+本地 ZIP 流水线、cryptg 自检、配置保存、旧设置恢复及代理配置导入，结果 PASS。
+`tests/test_package_portable.py` 的 3 项分发配置与凭证隔离测试通过。
+
+便携版是 Windows 64 位 `onedir` 目录程序，解压后运行 `start_ui.cmd`；
+内置 Python 运行环境，界面仍在浏览器中打开。EXE 与 `_internal` 必须一起保留。
+默认 Telegram 会话及部分设置仍存放在 `%LOCALAPPDATA%/XianYuMaterialPipeline`，
+复制程序目录不会自动迁移这些文件，不能视为所有账号状态均随目录携带。
+
+按功能需要在目标电脑准备 Chromium、7-Zip/UnRAR 或 WSL/Node/夸克 CLI；
+服务器同步默认关闭，启用时另行配置连接及所需 SSH 密钥。分发包使用空凭证模板，
+不包含本机配置、Cookie、session、浏览器 profile、数据库密钥或素材。
+本次未运行全量测试、全部界面验收，未在另一台干净 Windows 电脑验收，
+也未执行真实账号扫码、Telegram 下载、夸克上传或服务器同步。
+
+## 16. 2026-11-29 Electron 桌面入口
+
+新增 Electron 桌面壳，加载现有原生工作台，Python 业务与任务模型保持沿用。
+第 2 节“没有 package.json/Node 构建流程”属于历史扫描；当前 Electron 目录
+需要 Node.js 22.12+，浏览器工作台本身仍没有 Node 前端编译要求。
+当前固定开发依赖为 Electron 45.5.0、@electron/packager 20.3.1、
+playwright-core 1.58.2；Python 运行依赖未因桌面入口增加。
+
+| 文件 | 职责 |
+| --- | --- |
+| `desktop/main.cjs` | 单实例、配置准备、数据库隧道入口、独立窗口、外链/权限/下载限制和退出确认 |
+| `desktop/backend.cjs` | 启动 Python 子进程、随机 token 握手、动态端口、管道关闭通知和等待后台退出 |
+| `desktop/security.cjs` | 本机页面、外部链接及诊断/商品资料下载地址白名单 |
+| `xianyu_pipeline/desktop_host.py` | 后台就绪通知、父进程管道读取、停止任务并等待状态保存后关闭 HTTP 服务 |
+| `desktop/package.cjs` / `build_desktop.ps1` | 收集桌面壳和干净 Python 后台、构建 Windows x64 目录并执行 EXE 验收 |
+| `package_desktop.py` | 空凭证模板一致性、运行数据隔离及 ZIP CRC 检查 |
+| `desktop/check-desktop.cjs` / `desktop/tests/` | 真实 Electron 窗口验收和地址规则测试 |
+| `tests/test_desktop_host.py` / `tests/test_package_desktop.py` | 后台生命周期、动态端口/请求校验及分发包检查 |
+
+`run_pipeline.py` 增加隐藏参数 `--desktop`，要求同时传入 `--web-ui --no-open-browser`；
+Electron 以 `--web-port 0` 启动，操作系统分配端口，后台只绑定 `127.0.0.1`。
+标准输出的 `desktop-ready` JSON 包含实际端口及环境传入的随机 token，
+用于父进程确认后台就绪；它不是 HTTP 认证 token，不改变原有认证/Host/Origin 校验。
+标准输入收到 shutdown 命令或 EOF 后设置停止事件，
+等待业务 worker 完成状态保存，再关闭 HTTP、登录客户端、同步和代理桥接。
+退出期间拒绝新业务 POST，主任务入口在控制锁内再次检查退出状态。
+浏览器模式的默认端口和启动方式保留。
+
+桌面窗口启用 `contextIsolation`、`sandbox`、`webSecurity`，禁用 Node integration、
+webview 和不安全混合内容。窗口页面限制为自身本机服务的 `/` 和 `/login`，
+合法 HTTP(S) 外链交给系统浏览器；下载只允许自身窗口的诊断与商品资料导出。
+重复启动激活原窗口，关闭窗口可取消或选择“保存并退出”。
+当前没有托盘、系统通知、自动更新或安装卸载入口。
+
+开发及构建命令：
+
+```powershell
+cd desktop
+npm ci
+npm start
+npm test
+npm run check
+cd ..
+powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1
+# 官方地址不可达时可显式选镜像，继续使用 Electron 自带校验和。
+powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1 -ElectronMirror https://npmmirror.com/mirrors/electron/
+```
+
+构建默认先生成 `XianYuMaterialPipeline_v57_electron_backend`，
+可通过 `-BackendDir` 复用该后台包，桌面壳当前固定此 EXE 名称。
+`build_portable.ps1` 新增经过格式校验的 `-Name` 参数，浏览器版默认名称仍为 v56。
+桌面输出为 `outputs/XianYuMaterialDesktop_v57/` 和同名 ZIP，同名产物存在时拒绝覆盖。
+镜像参数只影响构建下载，`-ElectronCustomDir` 可覆盖默认 `{{ version }}` 目录格式，
+脚本结束后恢复此前环境变量；不传参数时沿用官方地址或已有环境变量。
+
+程序内置 Electron 和 Python；目标电脑不需要安装 Node.js 或 Python，完整目录须一起保留。
+配置默认位于程序目录的 `test.local.json`；不会自动复制源码版全部配置及素材。
+同一用户的 Telegram 设置恢复规则继续生效。账号 session、TDLib 数据库及部分设置
+仍位于 Windows 用户目录；未实现账号状态随目录迁移。
+夸克扫码/网页上传与千牛相关功能继续使用外部浏览器，RAR 和 CLI 模式仍有原有外部依赖。
+
+验证命令与执行结果记录在 `README_TEST.md` 的 v57 小节。
+本机验收使用临时配置及离线素材，没有执行真实账号操作、服务器同步或干净电脑验收。

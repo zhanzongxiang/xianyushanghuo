@@ -1,5 +1,15 @@
 # 跨电脑测试说明
 
+## 2026-11-29 推送前源码合并回归
+
+合入远程 `39478c1` 的夸克登录提示与测试修复，界面保留当前深色布局、设置分区导航和
+频道消息内的可收起频道管理。指定本机 Edge 执行 v57 小节的 Python 回归，
+并增加 `test_quark_login.py`、`test_quark_api.py`、`test_quark_folders.py`，
+结果 **301 项通过，无跳过**。Electron 3 项地址规则测试及合并后源码真实窗口验收通过。
+
+本轮没有重新打包，现有 v57 ZIP 不含上述新合入的远程夸克登录修复。
+未运行全量 pytest、全部浏览器验收或真实账号操作。
+
 ## v57 Electron 桌面版：2026-11-29
 
 完整解压 `XianYuMaterialDesktop_v57.zip`，双击 `XianYuMaterialDesktop.exe`。

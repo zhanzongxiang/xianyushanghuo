@@ -53,13 +53,37 @@
       <div id="errors" class="alerts" aria-live="polite"></div>
       <div id="notice" class="notice" role="status" hidden></div>
       <section class="heading">
-        <div class="page-heading-title"><span id="page-channel-avatar" class="channel-avatar" hidden></span><div><h1 id="page-title" tabindex="-1">下载任务</h1><p id="page-subtitle">正在读取来源</p></div></div>
+        <div class="page-heading-title"><span id="page-channel-avatar" class="channel-avatar" hidden></span><div><h1 id="page-title" tabindex="-1">下载任务</h1><p id="page-subtitle">正在读取来源</p></div>
+          <div id="channel-header-picker" class="channel-switcher" hidden>
+            <div class="channel-switcher-main">
+              <div id="channel-picker" class="channel-picker">
+                <button id="channel-select" type="button" aria-label="选择频道" aria-haspopup="listbox" aria-expanded="false" aria-controls="channel-options" disabled>
+                  <span id="channel-selected-avatar" class="channel-avatar" aria-hidden="true"><i data-lucide="radio-tower"></i></span>
+                  <span class="channel-picker-current"><strong id="channel-selected-title">尚未保存频道</strong><span id="channel-active-hint"></span></span>
+                  <i data-lucide="chevron-down"></i>
+                </button>
+                <div id="channel-picker-panel" class="channel-picker-panel" hidden>
+                  <label class="search-field"><i data-lucide="search"></i><input id="channel-picker-search" type="search" role="combobox" aria-label="搜索已保存频道" aria-autocomplete="list" aria-expanded="true" aria-controls="channel-options" placeholder="搜索频道名称或用户名" autocomplete="off"></label>
+                  <div id="channel-options" class="channel-options" role="listbox" aria-label="已保存频道" tabindex="-1"></div>
+                  <p id="channel-picker-empty" hidden>没有匹配的频道</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="heading-actions">
           <button id="open-downloads" type="button"><i data-lucide="folder-open"></i><span>下载目录</span></button>
           <a id="open-cloud" class="button" target="_blank" rel="noopener noreferrer" hidden><i data-lucide="external-link"></i>打开网盘</a>
           <button id="stop" type="button" class="danger-button" hidden><i data-lucide="square"></i>停止任务</button>
-          <button id="toggle-channel-manager" type="button" hidden><i data-lucide="radio-tower"></i><span>管理频道</span></button>
-          <button id="scan-channel" class="primary" type="button" hidden disabled><i data-lucide="messages-square"></i>获取频道消息</button>
+          <button id="toggle-channel-manager" class="icon-button" type="button" title="管理来源频道" aria-label="管理来源频道" hidden><i data-lucide="settings-2"></i></button>
+          <div id="channel-message-actions" class="channel-heading-actions" hidden>
+            <button id="scan-channel" class="primary" type="button" hidden disabled><i data-lucide="messages-square"></i>获取频道消息</button>
+            <div id="channel-source-actions" class="channel-source-actions" role="group" aria-label="当前频道操作" hidden>
+              <a id="channel-open-current" class="button icon-button" target="_blank" rel="noopener noreferrer" title="打开当前频道" aria-label="打开当前频道" aria-disabled="true"><i data-lucide="external-link"></i></a>
+              <button id="channel-edit-current" class="icon-button" type="button" title="编辑当前频道" aria-label="编辑当前频道" disabled><i data-lucide="pencil"></i></button>
+              <button id="channel-remove-current" class="icon-button" type="button" title="删除当前频道" aria-label="删除当前频道" disabled><i data-lucide="trash-2"></i></button>
+            </div>
+          </div>
           <button id="download" type="button"><i data-lucide="arrow-down-to-line"></i>扫描并下载</button>
           <button id="download-upload" class="primary" type="button" hidden><i data-lucide="cloud-upload"></i>扫描下载并上传</button>
           <button id="upload" class="primary" type="button" hidden><i data-lucide="cloud-upload"></i><span>上传选中素材</span></button>
@@ -126,24 +150,6 @@
       </section>
       <section id="channel-messages-section" class="channel-messages-section" aria-label="频道消息" hidden>
         <div id="channel-catalog-pane" class="channel-catalog-pane">
-        <div class="channel-switcher">
-          <div class="channel-switcher-main">
-            <span class="channel-switcher-label">当前频道</span>
-            <div id="channel-picker" class="channel-picker">
-              <button id="channel-select" type="button" aria-label="选择频道" aria-haspopup="listbox" aria-expanded="false" aria-controls="channel-options" disabled>
-                <span id="channel-selected-avatar" class="channel-avatar" aria-hidden="true"><i data-lucide="radio-tower"></i></span>
-                <span class="channel-picker-current"><strong id="channel-selected-title">尚未保存频道</strong><span id="channel-active-hint"></span></span>
-                <i data-lucide="chevron-down"></i>
-              </button>
-              <div id="channel-picker-panel" class="channel-picker-panel" hidden>
-                <label class="search-field"><i data-lucide="search"></i><input id="channel-picker-search" type="search" role="combobox" aria-label="搜索已保存频道" aria-autocomplete="list" aria-expanded="true" aria-controls="channel-options" placeholder="搜索频道名称或用户名" autocomplete="off"></label>
-                <div id="channel-options" class="channel-options" role="listbox" aria-label="已保存频道" tabindex="-1"></div>
-                <p id="channel-picker-empty" hidden>没有匹配的频道</p>
-              </div>
-            </div>
-          </div>
-          <button type="button" class="icon-button" data-view="channels" title="管理来源频道" aria-label="管理来源频道"><i data-lucide="settings-2"></i></button>
-        </div>
         <div id="channel-topic-bar" class="channel-topic-bar" hidden>
           <label for="channel-topic-select">话题分区</label>
           <select id="channel-topic-select" aria-label="选择话题"><option value="0">请选择话题</option></select>

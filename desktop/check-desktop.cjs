@@ -106,8 +106,36 @@ async function main() {
     const shots = path.join(ROOT, 'tests/artifacts');
     fs.mkdirSync(shots, { recursive: true });
     await page.screenshot({ path: path.join(shots, 'electron-desktop-settings.png') });
+    const added = await page.evaluate(async () => {
+      const statuses = [];
+      for (const [name, slug] of [['First channel', 'desktop_fixture_one'], ['Second channel', 'desktop_fixture_two']]) {
+        const response = await fetch('/api/channels', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, url: 'https://t.me/' + slug }) });
+        statuses.push(response.status);
+      }
+      return statuses;
+    });
+    assert.deepEqual(added, [200, 200]);
     await page.goto(origin + '/?view=messages');
-    await page.waitForTimeout(500);
+    await page.locator('.heading #channel-select:enabled').waitFor();
+    await page.locator('#channel-select').click();
+    await page.locator('#channel-options [data-channel-key="desktop_fixture_one"]').click();
+    await page.waitForFunction(() => document.getElementById('channel-selected-title').textContent === 'First channel');
+    await page.locator('#channel-select:enabled').waitFor();
+    await page.locator('#channel-select').click();
+    await page.locator('#channel-picker-search').fill('Second');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('channel-selected-title').textContent === 'Second channel');
+    assert.equal(await page.locator('#channel-open-current').getAttribute('href'), 'https://t.me/desktop_fixture_two');
+    assert.equal(await page.locator('#channel-source-actions').evaluate(
+      element => element.previousElementSibling.id), 'scan-channel');
+    assert.equal(await page.locator('#channel-remove-current').isDisabled(), true);
+    await page.locator('#channel-edit-current:enabled').click();
+    await page.locator('#channel-editor-name').fill('Desktop channel renamed');
+    await page.locator('#channel-editor-save').click();
+    await page.waitForFunction(() => document.getElementById('channel-selected-title').textContent === 'Desktop channel renamed');
+    await page.waitForFunction(() => document.activeElement.id === 'channel-edit-current');
+    assert.equal(JSON.parse(fs.readFileSync(config)).source_channel_url, 'https://t.me/desktop_fixture_two');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: path.join(shots, 'electron-desktop-workbench.png') });
     assert.deepEqual(errors, []);
@@ -119,7 +147,7 @@ async function main() {
     await Promise.race([app.waitForEvent('close'),
       new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Desktop did not exit')), 45000); timer.unref(); })]);
     await assert.rejects(fetch(origin + '/api/config', { signal: AbortSignal.timeout(1500) }));
-    console.log('PASS: Electron window, isolated renderer, config save, diagnostic/product exports, clipboard, links, single instance, cancel/confirm exit and backend cleanup');
+    console.log('PASS: Electron window, isolated renderer, config save, channel dropdown/search/switch/edit, adjacent actions, diagnostic/product exports, clipboard, links, single instance, cancel/confirm exit and backend cleanup');
   } finally {
     if (app) {
       await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); }).catch(() => {});

@@ -6,9 +6,8 @@
 
 - Python 后端，标准库 `ThreadingHTTPServer` 提供本地 Web 服务；运行环境按 Python 3.11+ 准备，具体依赖见 `requirements.txt`。
 - 前端是原生 HTML/CSS/JavaScript，页面位于 `xianyu_pipeline/static/workbench.*`；图标使用仓库内 Lucide。沿用现有组件和样式变量。
-- 原生工作台不需要 Node 前端构建；Electron 桌面壳在 `desktop/`，仅开发/构建需要 Node.js 22.12+。常规迭代不附带迁移 React/Vue、外部 UI 库或数据库；技术迁移必须属于明确任务范围。
+- 现有项目不需要 Node 前端构建。常规迭代不附带迁移 React/Vue、外部 UI 库或数据库；技术迁移必须属于明确任务范围。
 - 主入口 `run_pipeline.py`，工作台 `--web-ui`，Windows 启动器 `start_ui.cmd`，构建 `build_portable.ps1`。
-- 桌面入口 `desktop/main.cjs`，后台生命周期 `desktop/backend.cjs` + `desktop_host.py`，构建 `build_desktop.ps1`。保留窗口隔离、本机页面限制和等待后台保存后退出。
 
 ## 模块边界
 
@@ -44,7 +43,6 @@
 - 界面检查使用 `tests/check_workbench_ui.py`、`tests/check_channel_ui.py`、`tests/check_channel_picker_ui.py`；先配置可用浏览器路径。
 - `tests/check_live_scan.py` 会访问真实历史网页登录态，不是离线 API 测试。真实下载/上传需要任务授权和可用账号环境。
 - 便携包采用 PyInstaller `onedir`，保留完整目录、静态资源、授权声明和 cryptg；不能携带真实配置或浏览器登录态。
-- 浏览器便携构建默认 v56，可通过 `-Name` 指定包名；Electron 当前固定 v57 及配套后台 EXE 名称，拒绝覆盖同名产物，发新版同步桌面入口、构建和分发校验。
-- 桌面改动执行 `desktop/` 中的 `npm test` 与 `npm run check`；构建后通过 `check-desktop.cjs --executable` 验收真实 EXE，分发前检查空配置及运行数据隔离。
+- 便携构建 `build_portable.ps1 -Name <名称>` 可指定新版本，默认 v56；桌面构建 `build_desktop.ps1` 使用 v58 后台和 Electron 外壳，均拒绝覆盖同名产物。
 - 交付说明写清改动、实际执行的验证及未验证事项；没有运行测试时不能宣称通过。
 - 功能、接口、状态或依赖发生变化时同步更新 `PROJECT_DEVELOPMENT.md` 及相关使用文档。

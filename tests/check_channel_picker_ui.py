@@ -120,7 +120,8 @@ class Fixture:
                 return
             responses = {"/api/config": self.config, "/api/workbench": self.workbench,
                          "/api/channels": self.saved, "/api/channel-messages": self.catalog,
-                         "/api/telegram-channels": self.joined, "/api/logs": {"logs": []}}
+                         "/api/telegram-channels": self.joined, "/api/logs": {"logs": []},
+                         "/api/drafts": {"drafts": [], "template": self.config}}
             if path == "/api/telegram-channels":
                 self.joined_gets += 1
             if path in responses:

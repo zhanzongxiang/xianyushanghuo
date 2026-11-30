@@ -5,13 +5,11 @@
 **分支提示（2026-11-24）**：第 1–11 节是上述提交的历史扫描，不能直接当作当前
 `codex/server-storage` 分支的完整功能清单。当前分支已增加数据库存储、TDLib、
 商品草稿等实现；数据库依赖及本机连接恢复说明见第 12 节，夸克扫码登录更新见第 13–14 节，
-便携构建见第 15 节，Electron 桌面入口、构建与生命周期见第 16 节。
-2026-11-29 推送前合并与源码验证记录见第 17 节。
 后续开发还应核对当前代码与测试。
 
 扫描范围：项目入口、全部业务模块、静态页面、配置模板、构建脚本、第三方声明及测试目录。扫描前共有 64 个文件，其中 51 个 Python 文件；包含 22 个 `test_*.py` 模块、6 个 `check_*.py` 脚本。静态统计得到 330 个测试函数定义，**不是实际执行用例数或通过数**。
 
-本文依据仓库代码整理，未连接 Telegram、夸克或翻译服务，未进行账号操作、下载、上传或发布。历史扫描时没有 `.venv`；后续已按当前分支补齐依赖并构建便携包。下列功能属于代码实现盘点，不能替代真实账号验收。现有 README 含多个历史版本说明，发生冲突时应核对当前实现和测试。
+本文依据仓库代码整理，未连接 Telegram、夸克或翻译服务，未进行账号操作、下载、上传或发布。当前项目没有 `.venv`，本次未安装依赖、运行测试或构建便携包；下列功能属于代码实现盘点，不能替代真实账号验收。现有 README 含多个历史版本说明，发生冲突时应核对当前实现和测试。
 
 ## 1. 产品定位与整体架构
 
@@ -420,7 +418,7 @@ $env:BROWSER_TEST_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 
 当前测试目录没有独立的管理员认证测试文件；后续调整认证或远程部署行为时需要补充对应验证。
 
-构建脚本当前版本名固定为 `XianYuMaterialPipeline_v56_tdlib_download`，产物在 `outputs/`。使用 `--onedir`，必须保留 EXE 与 `_internal` 整个目录。构建收集 Playwright、cryptg、TDLib、数据库驱动、静态资源及第三方声明，但不打包 Chromium、夸克 CLI、账号会话或真实凭证。已有同名输出/ZIP 时构建主动拒绝覆盖，发新版需更新版本名。源码发生新功能变化不代表该版本名已同步更新。
+构建脚本当前版本名固定为 `XianYuMaterialPipeline_v55_download_acceleration`，产物在 `outputs/`。使用 `--onedir`，必须保留 EXE 与 `_internal` 整个目录。构建收集 Playwright、cryptg、httpx、静态资源及第三方声明，但不打包 Chromium、夸克 CLI、账号会话或真实凭证。已有同名输出/ZIP 时构建主动拒绝覆盖，发新版需更新版本名。源码发生新功能变化不代表该版本名已同步更新。
 
 ## 10. 后续开发必须保留的约定
 
@@ -523,102 +521,118 @@ API 设置允许先保存空 Cookie；实际上传、目录读取和账号检查
 - 未运行全量 pytest、其余界面验收或便携包构建；未执行真实账号扫码、
   Telegram 下载、夸克上传或商品发布。
 
-## 15. 2026-11-29 便携版构建验证
+## 15. 2026-11-30 任务历史图片恢复
 
-基于当前工作目录（包括本地界面改动）执行 `build_portable.ps1`，生成
-`outputs/XianYuMaterialPipeline_v56_tdlib_download/` 及同名 ZIP。目录约 226 MiB，
-ZIP 约 94 MiB。构建前的 cryptg 与 TDLib 自检、构建后的 EXE TDLib 自检通过。
-使用临时配置和本机 Edge 执行 `tests/check_portable.py`，覆盖 EXE 启动、浏览器检查、
-本地 ZIP 流水线、cryptg 自检、配置保存、旧设置恢复及代理配置导入，结果 PASS。
-`tests/test_package_portable.py` 的 3 项分发配置与凭证隔离测试通过。
+下载、上传、素材库与任务记录共用 `TransferStore` 的 `image_paths`，经
+`GET /api/workbench` 输出图片地址，再由 `/api/preview/<task_id>/<index>` 提供图片。
+本地自动导入 ZIP/RAR 的来源为 `local-inbox`、消息 ID 为 0；旧版启动补图跳过了
+这些记录，RAR 又不走 ZIP 图片提取，因此即使频道缓存有图片，四个页面仍无图片。
 
-便携版是 Windows 64 位 `onedir` 目录程序，解压后运行 `start_ui.cmd`；
-内置 Python 运行环境，界面仍在浏览器中打开。EXE 与 `_internal` 必须一起保留。
-默认 Telegram 会话及部分设置仍存放在 `%LOCALAPPDATA%/XianYuMaterialPipeline`，
-复制程序目录不会自动迁移这些文件，不能视为所有账号状态均随目录携带。
+`ChannelCatalog.task_previews()` 集中查找已缓存图片：有消息 ID 的任务按原频道、
+话题和消息 ID 定位；本地导入任务按原文件名（忽略大小写）及正整数字节大小匹配
+全部有效频道缓存，只有唯一一条匹配时才关联，多条匹配不猜测。逐频道文件优先于
+旧版单文件缓存，图片仍须属于 `.channel-previews` 并通过现有图片格式检查。
+优先使用已缓存图集/高清图，再回退到中图，最多 5 张。
 
-按功能需要在目标电脑准备 Chromium、7-Zip/UnRAR 或 WSL/Node/夸克 CLI；
-服务器同步默认关闭，启用时另行配置连接及所需 SSH 密钥。分发包使用空凭证模板，
-不包含本机配置、Cookie、session、浏览器 profile、数据库密钥或素材。
-本次未运行全量测试、全部界面验收，未在另一台干净 Windows 电脑验收，
-也未执行真实账号扫码、Telegram 下载、夸克上传或服务器同步。
+`TransferStore.recover_catalog_previews()` 修复缺图或本地图片失效的记录，跳过已移除、
+其他设备以及已有有效预览的任务；把图片复制到该任务原 `storage_root` 下的
+`.previews/<task_id>`，保留任务 ID、来源、校验及上传绑定，只更新图片元数据和更新时间。
+启动、设置保存（含下载目录导入）、频道扫描成功与按需图片加载成功后执行恢复；
+新入队任务也复用同一图片查找规则。普通状态轮询不触发补图或 Telegram 网络请求。
 
-## 16. 2026-11-29 Electron 桌面入口
+任务图片地址带已有 `image_version()` 计算的 `v` 参数，恢复或替换文件后地址随版本变化，
+使前端放弃旧的加载失败状态。预览接口继续支持旧无版本地址，并复用已有文件版本缓存响应。
 
-新增 Electron 桌面壳，加载现有原生工作台，Python 业务与任务模型保持沿用。
-第 2 节“没有 package.json/Node 构建流程”属于历史扫描；当前 Electron 目录
-需要 Node.js 22.12+，浏览器工作台本身仍没有 Node 前端编译要求。
-当前固定开发依赖为 Electron 45.5.0、@electron/packager 20.3.1、
-playwright-core 1.58.2；Python 运行依赖未因桌面入口增加。
+文件名与大小的关联仅用于展示，不能当作内容哈希、下载校验或上传核对依据。
+没有唯一匹配或可用缓存的 RAR 不会被自动解压或发起新下载，仍显示文件图标。
+本次无需新配置、运行依赖或任务记录迁移。回归覆盖见
+`tests/test_task_previews.py` 与 `tests/test_image_recovery.py`。
 
-| 文件 | 职责 |
-| --- | --- |
-| `desktop/main.cjs` | 单实例、配置准备、数据库隧道入口、独立窗口、外链/权限/下载限制和退出确认 |
-| `desktop/backend.cjs` | 启动 Python 子进程、随机 token 握手、动态端口、管道关闭通知和等待后台退出 |
-| `desktop/security.cjs` | 本机页面、外部链接及诊断/商品资料下载地址白名单 |
-| `xianyu_pipeline/desktop_host.py` | 后台就绪通知、父进程管道读取、停止任务并等待状态保存后关闭 HTTP 服务 |
-| `desktop/package.cjs` / `build_desktop.ps1` | 收集桌面壳和干净 Python 后台、构建 Windows x64 目录并执行 EXE 验收 |
-| `package_desktop.py` | 空凭证模板一致性、运行数据隔离及 ZIP CRC 检查 |
-| `desktop/check-desktop.cjs` / `desktop/tests/` | 真实 Electron 窗口验收和地址规则测试 |
-| `tests/test_desktop_host.py` / `tests/test_package_desktop.py` | 后台生命周期、动态端口/请求校验及分发包检查 |
+实际验证：相关 7 个测试模块曾完整通过 265 项；最终复测为 264 项通过、1 项既有
+`test_catalog_writers_use_valid_unique_atomic_files` 在 Windows 锁文件初始化 `flush()`
+处偶发 `PermissionError`，该用例随后单独复测通过。本次未修改该锁实现，不能把复测通过
+当作已排除并发写入风险。没有运行全量测试或构建便携包。
 
-`run_pipeline.py` 增加隐藏参数 `--desktop`，要求同时传入 `--web-ui --no-open-browser`；
-Electron 以 `--web-port 0` 启动，操作系统分配端口，后台只绑定 `127.0.0.1`。
-标准输出的 `desktop-ready` JSON 包含实际端口及环境传入的随机 token，
-用于父进程确认后台就绪；它不是 HTTP 认证 token，不改变原有认证/Host/Origin 校验。
-标准输入收到 shutdown 命令或 EOF 后设置停止事件，
-等待业务 worker 完成状态保存，再关闭 HTTP、登录客户端、同步和代理桥接。
-退出期间拒绝新业务 POST，主任务入口在控制锁内再次检查退出状态。
-浏览器模式的默认端口和启动方式保留。
+使用三条真实历史记录和已有照片的独立副本启动测试服务，经 Chrome 检查下载、上传、
+素材库和任务记录：1360×900 桌面及 390×844 手机共 8 个视图，所有缩略图和详情图
+均成功解码，无页面脚本异常。验收截图和结果位于本机忽略目录
+`outputs/task-image-verification-20261130/`。测试不读取账号凭证，不执行真实下载、上传或发布。
+自动审批策略拒绝停止原服务，原服务尚未重启；重新启动后才会应用这次源码修复并补齐实际记录。
 
-桌面窗口启用 `contextIsolation`、`sandbox`、`webSecurity`，禁用 Node integration、
-webview 和不安全混合内容。窗口页面限制为自身本机服务的 `/` 和 `/login`，
-合法 HTTP(S) 外链交给系统浏览器；下载只允许自身窗口的诊断与商品资料导出。
-重复启动激活原窗口，关闭窗口可取消或选择“保存并退出”。
-当前没有托盘、系统通知、自动更新或安装卸载入口。
+## 16. 2026-11-30 Windows 桌面包
 
-开发及构建命令：
+桌面入口在 `desktop/main.cjs`，复用原生前端与 Python 业务。`Backend` 启动独立
+子进程，通过私有标准输入/输出管道接收 `desktop-ready` 动态端口和退出指令；
+`run_pipeline.py --desktop --web-ui --no-open-browser --web-port 0` 接入
+`DesktopHost`。端口绑定后更新 Host/Origin 校验，退出期间拒绝新增业务任务。
+窗口关闭经“保存并退出”确认，设置停止标记并等待运行任务保存后关闭后台；
+父进程管道关闭也触发清理。浏览器版入口继续可用。
 
-```powershell
-cd desktop
-npm ci
-npm start
-npm test
-npm run check
-cd ..
-powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1
-# 官方地址不可达时可显式选镜像，继续使用 Electron 自带校验和。
-powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1 -ElectronMirror https://npmmirror.com/mirrors/electron/
-```
+Electron 渲染器关闭 Node 集成、开启上下文隔离与沙箱；窗口仅加载自身本地工作台，
+外链由系统浏览器打开，文件导出限于已有诊断和商品资料接口。提供单实例，暂不含
+托盘、安装器或自动更新。配置、账号状态与下载路径沿用当前项目规则，未统一迁移。
 
-构建默认先生成 `XianYuMaterialPipeline_v57_electron_backend`，
-可通过 `-BackendDir` 复用该后台包，桌面壳当前固定此 EXE 名称。
-`build_portable.ps1` 新增经过格式校验的 `-Name` 参数，浏览器版默认名称仍为 v56。
-桌面输出为 `outputs/XianYuMaterialDesktop_v57/` 和同名 ZIP，同名产物存在时拒绝覆盖。
-镜像参数只影响构建下载，`-ElectronCustomDir` 可覆盖默认 `{{ version }}` 目录格式，
-脚本结束后恢复此前环境变量；不传参数时沿用官方地址或已有环境变量。
+`build_portable.ps1` 新增 `-Name` 供桌面后台构建使用，保留原默认版本及禁止覆盖规则。
+`build_desktop.ps1` 生成 `XianYuMaterialDesktop_v57` 及同名 ZIP，包含 Electron 45.5.0、
+PyInstaller 目录式后台、TDLib、cryptg、静态资源和第三方声明。无需用户安装 Python
+或 Node.js；夸克网页相关功能仍需系统 Chrome/Edge，RAR 校验仍需 7-Zip/UnRAR。
+构建阶段用异步目录复制避免本机 Node 24 在中文源路径递归 `cpSync` 时异常退出。
+官方 Electron 下载缓慢时可显式指定镜像，仍按锁定版本包内校验和验证二进制。
 
-程序内置 Electron 和 Python；目标电脑不需要安装 Node.js 或 Python，完整目录须一起保留。
-配置默认位于程序目录的 `test.local.json`；不会自动复制源码版全部配置及素材。
-同一用户的 Telegram 设置恢复规则继续生效。账号 session、TDLib 数据库及部分设置
-仍位于 Windows 用户目录；未实现账号状态随目录迁移。
-夸克扫码/网页上传与千牛相关功能继续使用外部浏览器，RAR 和 CLI 模式仍有原有外部依赖。
+本次开发态与打包后实际 EXE 的 Electron 离线验收均通过：窗口加载、渲染隔离、
+设置保存、诊断与商品资料导出、剪贴板、外链限制、单实例、取消退出、确认退出与后台清理。
+Python 桌面生命周期与图片恢复相关 3 个测试模块共 24 项通过，Node 安全测试 3 项通过；
+构建前后 cryptg 与 TDLib 自检通过。没有执行真实账号下载、上传或商品发布。
 
-验证命令与执行结果记录在 `README_TEST.md` 的 v57 小节。
-本机验收使用临时配置及离线素材，没有执行真实账号操作、服务器同步或干净电脑验收。
+分发检查 `package_desktop.py` 使用 Electron 文件、后台依赖包及静态资源白名单，
+拒绝本机配置、历史任务、会话、profile 等运行数据；程序根 `test.local.json` 和
+内嵌 `resources/test.example.json` 必须同时存在且与空凭证模板完全一致。
+扩展依赖、Electron 文件结构或后台版本时同步调整白名单与测试。
+相关桌面/便携包测试合计 39 项通过。Web API 与桌面生命周期组合测试 13 项通过、
+1 项缺少浏览器路径跳过；指定本机 Chrome 后已补跑该用例通过。
+最终 ZIP 已重新生成并通过 CRC，解压到独立中文路径后的实际 EXE 再次完成同一套验收。
 
-## 17. 2026-11-29 推送前合并与源码验证
+## 17. 2026-11-30 频道消息顶部操作
 
-推送桌面版源码前合入远程 `39478c1`，保留当前深色工作台、设置分区导航和
-频道消息内可收起的频道管理，加入远程夸克登录失败分类提示及对应测试修复。
-夸克登录现在区分浏览器启动失败、页面加载超时、网络失败和窗口意外关闭；
-清理关闭页面不会把实际启动/网络错误误报为用户取消。原 Cookie 保护与错误脱敏规则继续生效。
+将原有搜索式频道选择器移至页面顶部，桌面与手机均直接显示；选择后复用
+`/api/channels/select` 切换缓存范围，不自动扫描或下载。论坛话题继续通过独立的话题
+下拉框选择。打开、编辑、删除图标紧邻“获取频道消息”，始终使用当前已保存频道；
+没有公开链接时禁用打开。当前频道仍禁止直接移除，先切换到其他频道后在来源频道管理
+中删除原频道。管理入口保留添加频道、获取账号频道和管理其他频道的功能。
 
-指定本机 Edge，执行桌面生命周期、两种分发包、Web API、工作台操作、
-夸克登录/API/目录相关测试，结果 **301 项通过，无跳过**。
-Electron 3 项地址规则测试及合并后源码的真实窗口验收通过，覆盖配置保存、
-两种 ZIP 导出、剪贴板、单实例与退出清理。开发运行时 Electron 官方下载不可达，
-使用文档中的镜像环境变量恢复依赖后验收通过。
+顶部频道选择、操作按钮使用现有键盘、搜索、错误与忙碌状态；保存当前频道名称后
+将焦点返回编辑按钮。获取按钮与三个图标作为整体换行，避免窄屏将它们拆开。
+旧服务持有旧 HTML 时，前端初始化将原选择器移动到顶部并补充按钮，无需迁移记录。
+不新增配置、依赖或后端接口。既有 v57 桌面分发包未重建。
 
-此轮仅合并、验证和推送源码，没有重新构建 v57 分发包；此前的 v57 ZIP
-不包含本节新合入的远程夸克登录修复。未运行全量 pytest、全部浏览器验收或真实账号操作。
+离线验收入口 `tests/check_channel_header_ui.py` 使用临时服务和模拟账号接口，覆盖
+搜索、即时切换、失败保留当前频道、编辑、焦点返回、忙碌与空列表、删除保护，以及
+1360/1024/768/390/320 像素布局。话题验收改为核对独立话题选择框和频道下拉框说明。
+
+实际验证：顶部操作与旧 HTML 兼容验收、论坛话题验收均通过，覆盖桌面、手机及
+320 像素窄屏；频道目录与论坛相关单元测试 29 项通过。额外运行 `check_channel_ui.py`
+时，宽屏和桌面流程完成，手机流程在素材库移除记录后的横向溢出断言失败，尚未修复，
+不能将整套频道界面验收记为通过。本轮未执行真实账号操作或重新构建桌面包。
+
+## 18. 2026-11-30 v58 桌面交付
+
+`build_desktop.ps1`、Electron 主进程、构建脚本、包版本及分发白名单同步升级为 v58。
+新后台名为 `XianYuMaterialPipeline_v58_electron_backend`，桌面目录与压缩包名为
+`XianYuMaterialDesktop_v58`，保留既有 v57 产物且拒绝覆盖同名版本。
+运行方式、配置路径和登录状态规则沿用第 16 节；依赖版本没有变化。
+
+v58 包含第 17 节频道顶部下拉选择和相邻操作，以及第 15 节任务历史图片恢复。
+`desktop/check-desktop.cjs` 增加实际窗口中的频道新增、下拉搜索、切换、编辑、焦点返回
+及按钮位置检查，使用临时目录和虚构频道，仅调用本地目录接口，不登录账号或读取远端消息。
+
+实际验证：桌面生命周期与两种分发包测试共 42 项通过，Node 安全测试 3 项通过。
+构建前 cryptg 与 TDLib 自检、构建后的 TDLib 自检通过。实际 v58 EXE 以及最终 ZIP
+解压到独立中文路径后的 EXE 均通过完整 Electron 离线验收，涵盖设置保存、频道操作、
+诊断和商品资料导出、剪贴板、外链限制、单实例、取消/确认退出及后台清理。
+官方 Electron 下载请求失败后使用脚本支持的镜像获取同一固定版本，保留校验和验证。
+
+最终 ZIP 为 261216662 字节（249.1 MiB），1728 个文件；CRC、分发白名单及空凭证模板
+检查通过，包内 `workbench.html/js/css` 与当前源码逐字节一致。SHA256：
+`8FFB4DC1257737EE7BA02CB7950915B88C94F96BC7969D0645C5245AB96CCB0A`。
+未执行真实 Telegram 下载、夸克上传或千牛发布。第 17 节记录的素材库手机横向溢出
+仍未修复，不能以本次桌面验收替代全部业务或手机界面测试。

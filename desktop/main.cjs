@@ -45,7 +45,7 @@ async function prepare() {
       '-File', tunnel, '-ConfigPath', config], { windowsHide: true, timeout: 30000 });
   }
   const executable = option('--backend') || (app.isPackaged
-    ? path.join(process.resourcesPath, 'backend/XianYuMaterialPipeline_v57_electron_backend.exe') : '');
+    ? path.join(process.resourcesPath, 'backend/XianYuMaterialPipeline_v58_electron_backend.exe') : '');
   const command = executable || option('--python') || path.join(ROOT, '.venv/Scripts/python.exe');
   if (!existsSync(command)) throw new Error('Missing backend');
   return { command, args: [...(executable ? [] : [path.join(ROOT, 'run_pipeline.py')]), '--config', config], base };

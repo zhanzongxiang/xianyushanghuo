@@ -196,6 +196,67 @@ class ChannelCatalog:
                            **{key: value for key, value in row.items() if key.startswith("full_") and key != "full_images"}}]
             return copy.deepcopy(images)
 
+    def task_previews(self, tasks: list[dict]) -> dict[str, list[tuple[Path, int]]]:
+        """Find owned cached images without guessing across ambiguous local files."""
+        with self.lock:
+            local = any(task.get("chat") == "local-inbox" and not task.get("message_id") for task in tasks)
+            catalogs = {}
+            if local:
+                for path in [*self.catalog_root.glob("*.json"), self.path]:
+                    current = self._read(path)
+                    if current is None:
+                        continue
+                    try:
+                        scope = channel_key(current["channel"])
+                        split_scope(scope)
+                    except ValueError:
+                        continue
+                    if path != self.path and path != self._path(scope):
+                        continue
+                    catalogs.setdefault(scope, current)
+            for task in tasks:
+                if task.get("message_id") and task.get("chat"):
+                    try:
+                        scope = source_scope(task["chat"], task.get("topic_id", 0))
+                    except ValueError:
+                        continue
+                    if scope not in catalogs:
+                        catalogs[scope] = self._current(scope)
+            by_message, by_file = {}, {}
+            for scope, current in catalogs.items():
+                for row in current["messages"]:
+                    by_message[scope, row["message_id"]] = row
+                    if isinstance(row.get("filename"), str) and type(row.get("size")) is int and row["size"] > 0:
+                        by_file.setdefault((row["filename"].casefold(), row["size"]), []).append(row)
+            result = {}
+            for task in tasks:
+                if task.get("chat") == "local-inbox" and not task.get("message_id"):
+                    matches = by_file.get((str(task.get("filename", "")).casefold(), task.get("size", 0)), [])
+                    row = matches[0] if len(matches) == 1 else None
+                else:
+                    try:
+                        scope = source_scope(task["chat"], task.get("topic_id", 0))
+                    except (KeyError, ValueError):
+                        continue
+                    row = by_message.get((scope, task.get("message_id")))
+                if not row:
+                    continue
+                images = []
+                seen = set()
+                for item in self._album(row):
+                    path = self._cover(item, full=True)
+                    if path and item["message_id"] not in seen:
+                        images.append((path, item["message_id"]))
+                        seen.add(item["message_id"])
+                full = self._cover(row, full=True)
+                path = full or self._cover(row)
+                photo_id = (row.get("full_cover_message_id") or row.get("cover_message_id")) if full else row.get("cover_message_id")
+                if path and (not images or photo_id and photo_id not in seen):
+                    images.append((path, photo_id or 0))
+                if images:
+                    result[task["id"]] = images[:5]
+            return result
+
     def covers(self, channel: str) -> dict[int, dict]:
         with self.lock:
             return {row["message_id"]: {key: value for key, value in row.items()

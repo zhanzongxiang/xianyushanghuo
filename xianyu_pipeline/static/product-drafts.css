@@ -434,3 +434,22 @@ body[data-view=drafts] .product-drafts-section { flex: 1; display: flex; flex-di
   .draft-editor-footer button { flex: 1; }
   .draft-dialog-body, .draft-dialog-head { padding: 14px; }
 }
+
+/* Tech Studio Motion for Product Drafts */
+@keyframes draft-stage-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+}
+.draft-stages li.current > span {
+  animation: draft-stage-pulse 2s infinite;
+}
+.draft-row {
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+#draft-editor-form:not([hidden]) {
+  animation: tech-drawer-in 220ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .draft-stages li.current > span, #draft-editor-form { animation: none !important; }
+}

@@ -1,10 +1,10 @@
 .venv/
+node_modules/
 .pytest_cache/
 __pycache__/
 *.py[cod]
 .workbuddy/
 .cache/
-node_modules/
 
 build*/
 dist*/

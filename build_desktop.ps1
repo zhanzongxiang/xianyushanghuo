@@ -8,12 +8,12 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $desktop = Join-Path $root 'desktop'
 if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw 'Node.js and npm are required for building.' }
-if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v57')) { throw 'Desktop output already exists.' }
-if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v57.zip')) { throw 'Desktop ZIP already exists.' }
+if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v58')) { throw 'Desktop output already exists.' }
+if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v58.zip')) { throw 'Desktop ZIP already exists.' }
 if (-not $BackendDir) {
-    & (Join-Path $root 'build_portable.ps1') -Name 'XianYuMaterialPipeline_v57_electron_backend'
+    & (Join-Path $root 'build_portable.ps1') -Name 'XianYuMaterialPipeline_v58_electron_backend'
     if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
-    $BackendDir = Join-Path $root 'outputs/XianYuMaterialPipeline_v57_electron_backend'
+    $BackendDir = Join-Path $root 'outputs/XianYuMaterialPipeline_v58_electron_backend'
 }
 $BackendDir = (Resolve-Path -LiteralPath $BackendDir).Path
 $previousMirror = $env:ELECTRON_MIRROR

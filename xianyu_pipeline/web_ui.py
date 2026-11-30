@@ -27,7 +27,7 @@ from .adapters import (LocalCloudStorageAdapter, LocalTelegramAdapter,
 from .config import PipelineConfig
 from .pipeline import run_pipeline
 from .quark_browser import QuarkBrowserStorageAdapter
-from .quark_login import QuarkLoginError, login_and_capture_cookie
+from .quark_login import login_and_capture_cookie
 from .quark_cli import QuarkCLIStorageAdapter, validate_quark_cli_settings
 from .quark_api import (FID, QuarkAPIError, QuarkAPIStorageAdapter, QuarkDeletePending,
                         validate_cookie, validate_quark_api_settings)
@@ -352,10 +352,8 @@ def validate_telegram_settings(payload: dict, existing: PipelineConfig) -> None:
         raise ValueError("Telegram API 仅支持抓取一次")
 
 
-def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True,
-                 *, desktop=None) -> None:
-    if desktop is not None and (host != "127.0.0.1" or open_browser):
-        raise ValueError("桌面模式仅允许本机服务且不能自动打开浏览器")
+def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8765,
+                 open_browser: bool = True, *, desktop=None) -> None:
     config_path = Path(config_path).resolve()
     restore_telegram_settings(config_path)
     state = WebState(config_path)
@@ -381,27 +379,21 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     auto_upload_candidates: set[str] = set()
     channel_upload_modes: dict[str, bool] = {}
 
-    def reuse_catalog_preview(identity: str, chat: str, message_id: int, topic_id: int = 0) -> None:
-        scope = source_scope(chat, topic_id)
-        for full in (True, False):
-            try:
-                path, _ = catalog.preview(scope, message_id, full=full)
-                covers = catalog.covers(scope).get(message_id, {})
-                photo_id = covers.get("full_cover_message_id" if full else "cover_message_id", 0)
-                transfers.cache_preview(identity, path, photo_id)
-                return
-            except (ValueError, OSError):
-                continue
+    def reuse_catalog_preview(identity: str) -> None:
+        try:
+            sources = catalog.task_previews([transfers.get(identity)]).get(identity, [])
+            transfers.cache_previews(identity, sources)
+        except (ValueError, OSError):
+            logging.warning("任务未能复用频道图片，任务=%s", identity)
 
-    for task in transfers.snapshot()["tasks"]:
-        if (not task.get("remote_device") and not task.get("images")
-                and task.get("chat") and task.get("message_id")):
-            reuse_catalog_preview(task["id"], task["chat"], task["message_id"], task.get("topic_id", 0))
+    restored_previews = transfers.recover_catalog_previews(catalog)
+    if restored_previews:
+        logging.info("已从频道缓存补齐 %d 个任务的展示图", restored_previews)
 
     def transfer_event(event: dict) -> None:
         identity = transfers.event(event)
         if event.get("download_status") == "queued" and not event.get("image_paths"):
-            reuse_catalog_preview(identity, event["chat"], event["message_id"], event.get("topic_id", 0))
+            reuse_catalog_preview(identity)
         if event.get("download_status") == "completed":
             transfers.enrich(identity)
             auto_upload_candidates.add(identity)
@@ -499,6 +491,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 catalog.update_cover(catalog_source(config), request["message_id"], **(
                     {"full_status": "cancelled" if state.stop_event.is_set() else "failed",
                      "full_error": error} if error else result))
+                if not error:
+                    transfers.recover_catalog_previews(catalog)
             elif error:
                 transfers.event({"chat": str(TelethonTelegramAdapter.normalize_channel(config.source_channel_url)),
                                  "topic_id": config.source_topic_id,
@@ -654,7 +648,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 try:
                     _, _, _, identity, index = path.split("/")
                     asset, content_type = transfers.preview(identity, int(index))
-                    self.file_response(asset, content_type)
+                    query = parse_qs(urlparse(self.path).query)
+                    self.file_response(asset, content_type, version=query.get("v", [""])[0])
                 except (ValueError, OSError):
                     self.send_error(404)
             elif re.fullmatch(r"/api/channel-(?:full-)?preview/[0-9]+", path):
@@ -972,6 +967,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         write_config(config_path, payload)
                         saved_config = PipelineConfig.from_json(config_path)
                         transfers.use_config(saved_config)
+                        transfers.recover_catalog_previews(catalog)
                         with state.lock:
                             if (saved_config.telegram_api_id != existing.telegram_api_id
                                     or saved_config.telegram_api_hash != existing.telegram_api_hash):
@@ -1413,7 +1409,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                             "source_url": row.get("source_url", ""), "size": row.get("size") or 0,
                                             "download_status": "queued",
                                         })
-                                        reuse_catalog_preview(identity, row["chat"], mid, config.source_topic_id)
+                                        reuse_catalog_preview(identity)
                                         channel_upload_modes[identity] = config.auto_upload_after_download
                                     else:
                                         catalog.update_cover(catalog_source(config), mid, full_status="loading", full_error="")
@@ -1875,6 +1871,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                     media_only=action != "/api/channel-scan")
                 if action == "/api/channel-scan":
                     publish(page)
+                    transfers.recover_catalog_previews(catalog)
                     state.scan_progress({"stage": "completed", "found": len(page["messages"])})
                     logging.info("频道消息列表已更新，新增读取压缩包=%d", len(page["messages"]))
                 else:
@@ -1934,8 +1931,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
         except Exception as exc:
             if action == "/api/quark-login" and config.upload_provider == "quark_api":
                 with state.lock:
-                    state.quark_login.update(stage="failed", message=(str(exc) if isinstance(exc, QuarkLoginError)
-                        else "夸克登录未完成，请重试；原 Cookie 已保留"))
+                    state.quark_login.update(stage="failed", message="夸克登录未完成，请重试；原 Cookie 已保留")
             if action == "/api/qianniu/login":
                 with state.lock:
                     state.qianniu_shop.update(stage="failed", candidates=[], error=str(exc))

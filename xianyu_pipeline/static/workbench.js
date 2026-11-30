@@ -55,7 +55,7 @@
     channels: null, joinedChannels: null, joinedScanRequested: false, channelManagerOpen: false,
     expandedTopics: new Set(), topicScanRequested: "",
     pickerOpen: false, pickerFocusKey: "", failedAvatars: new Set(), channelRevision: 0,
-    channelEditorMode: "add", channelEditorKey: "",
+    channelEditorMode: "add", channelEditorKey: "", channelEditorReturnFocus: null,
     namingRows: new Map(), namingDirty: new Set(), namingSelected: new Set()
   };
   for (const view of Object.keys(views)) state.filters[view] = { query: "", status: "all", chat: "" };
@@ -129,7 +129,30 @@
   if (!$("channel-catalog-pane")) $("channel-selected-count").after($("channel-scan-status"));
   $("channel-download-selected").innerHTML = `${icon("arrow-down-to-line")}仅下载`;
   $("channel-download-upload-selected").innerHTML = `${icon("cloud-upload")}下载并上传`;
-  const channelManagement = $("channel-messages-section").querySelector(".channel-switcher > [data-view='channels']");
+  // Older running services retain their HTML template until restarted.
+  if (!$("channel-header-picker")) {
+    const switcher = $("channel-picker").closest(".channel-switcher");
+    switcher.id = "channel-header-picker";
+    switcher.querySelector("[data-view='channels']")?.remove();
+    switcher.querySelector(".channel-switcher-label")?.remove();
+    document.querySelector(".page-heading-title").append(switcher);
+  }
+  if (!$("channel-source-actions")) {
+    $("scan-channel").insertAdjacentHTML("afterend",
+      '<div id="channel-source-actions" class="channel-source-actions" role="group" aria-label="当前频道操作" hidden>' +
+      '<a id="channel-open-current" class="button icon-button" target="_blank" rel="noopener noreferrer" title="打开当前频道" aria-label="打开当前频道" aria-disabled="true">' + icon("external-link") + '</a>' +
+      '<button id="channel-edit-current" class="icon-button" type="button" title="编辑当前频道" aria-label="编辑当前频道" disabled>' + icon("pencil") + '</button>' +
+      '<button id="channel-remove-current" class="icon-button" type="button" title="删除当前频道" aria-label="删除当前频道" disabled>' + icon("trash-2") + '</button></div>');
+  }
+  if (!$("channel-message-actions")) {
+    const actions = document.createElement("div");
+    actions.id = "channel-message-actions";
+    actions.className = "channel-heading-actions";
+    actions.hidden = true;
+    $("scan-channel").before(actions);
+    actions.append($("scan-channel"), $("channel-source-actions"));
+  }
+  const channelManagement = $("toggle-channel-manager");
   channelManagement.className = "icon-button";
   channelManagement.title = "管理来源频道";
   channelManagement.setAttribute("aria-label", "管理来源频道");
@@ -1085,6 +1108,19 @@
     text("channel-selected-title", current?.name || (rows.length ? "选择频道" : "尚未保存频道"));
     text("channel-active-hint", current ? channelSubtitle(current) : rows.length ? `${rows.length} 个已保存频道` : "");
     html($("channel-selected-avatar"), avatarMarkup(current));
+    const link = externalURL(current?.url);
+    const open = $("channel-open-current");
+    if (link) open.href = link; else open.removeAttribute("href");
+    open.setAttribute("aria-disabled", String(!link));
+    open.tabIndex = link ? 0 : -1;
+    open.title = link ? `打开 ${current.name}` : "当前频道暂无可打开的公开链接";
+    const edit = $("channel-edit-current");
+    edit.dataset.channelManagement = "edit";
+    edit.dataset.channelKey = current?.key || "";
+    edit.disabled = !current || channelDirectoryBusy();
+    const remove = $("channel-remove-current");
+    remove.disabled = true;
+    remove.title = current ? "请先切换到其他频道，再在来源频道管理中删除此频道" : "尚未选择频道";
     renderTopicSwitcher();
     if (select.disabled && state.pickerOpen) closeChannelPicker(false);
     renderChannelOptions();
@@ -1344,10 +1380,12 @@
     const source = state.config?.source_channel_url;
     const subtitle = ({ messages: sourceTitle() || "已保存频道", download: source ? sourceTitle() || channelLabel(source) : "尚未配置来源频道", upload: data?.upload_target || "上传目标尚未读取", library: "已下载或已上传的素材", history: "任务状态与运行日志", channels: `${savedChannels().length} 个已保存频道`, settings: "本地配置" })[state.view];
     text("page-subtitle", state.view === "drafts" ? "已上传素材 · 商品资料 · 千牛待审核商品" : state.configLoaded || state.view !== "download" ? subtitle : "来源配置尚未读取");
-    text("page-title", state.view === "messages" ? sourceTitle() || "频道消息" : views[state.view]);
-    $("page-channel-avatar").hidden = state.view !== "messages";
+    text("page-title", views[state.view]);
+    $("channel-header-picker").hidden = state.view !== "messages";
+    $("channel-message-actions").hidden = state.view !== "messages";
+    $("channel-source-actions").hidden = state.view !== "messages";
+    $("page-channel-avatar").hidden = true;
     if (state.view === "messages") {
-      html($("page-channel-avatar"), avatarMarkup(selectedChannel()));
       text("page-subtitle", selectedChannel() ? channelSubtitle(selectedChannel()) : "已保存频道");
     }
     text("download-source", source ? sourceTitle() || channelLabel(source) : state.configLoaded ? "尚未配置来源频道" : "来源配置尚未读取");
@@ -2357,6 +2395,7 @@
 
   function openChannelEditor(mode = "add", row = null) {
     if (channelDirectoryBusy()) return;
+    state.channelEditorReturnFocus = document.activeElement;
     state.channelEditorMode = mode;
     state.channelEditorKey = row?.key || "";
     text("channel-editor-title", mode === "edit" ? "编辑频道" : "添加频道");
@@ -2399,6 +2438,9 @@
       }
       closeChannelEditor();
     });
+    if (!$("channel-editor-dialog").open && state.channelEditorReturnFocus?.isConnected) {
+      state.channelEditorReturnFocus.focus({ preventScroll: true });
+    }
   }
 
   async function removeChannel(key) {
@@ -2986,4 +3028,13 @@
   }
   $("toggle-channel-manager")?.addEventListener("click", () => setChannelManagerOpen(!state.channelManagerOpen));
   $("close-channel-manager")?.addEventListener("click", () => setChannelManagerOpen(false));
+
+  // Tech cursor-tracking spotlight for cards & metrics (GPU-lightweight CSS var update)
+  document.addEventListener("pointermove", (event) => {
+    const card = event.target && event.target.closest ? event.target.closest(".channel-message, .metric, .task") : null;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${Math.round(event.clientX - rect.left)}px`);
+    card.style.setProperty("--my", `${Math.round(event.clientY - rect.top)}px`);
+  }, { passive: true });
 })();

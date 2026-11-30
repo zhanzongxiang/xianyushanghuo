@@ -3,9 +3,92 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
+
+
+_ROOT_FILES = frozenset({
+    'xianyumaterialdesktop.exe', 'test.local.json', 'readme.md', 'license',
+    'license.electron.txt', 'licenses.chromium.html', 'version',
+    'chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak',
+    'icudtl.dat', 'snapshot_blob.bin', 'v8_context_snapshot.bin',
+    'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'electron_wer.dll',
+    'ffmpeg.dll', 'libegl.dll', 'libglesv2.dll', 'vk_swiftshader.dll',
+    'vk_swiftshader_icd.json', 'vulkan-1.dll',
+})
+_RESOURCE_FILES = frozenset({'app.asar', 'test.example.json', 'start_database_tunnel.ps1'})
+_BACKEND_EXECUTABLE = 'xianyumaterialpipeline_v58_electron_backend.exe'
+_BACKEND_PACKAGES = frozenset({
+    'bcrypt', 'certifi', 'cryptg', 'cryptography', 'greenlet', 'httpx', 'nacl',
+    'pil', 'playwright', 'psycopg', 'psycopg_binary', 'psycopg_binary.libs',
+    'pymysql', 'qrcode', 'setuptools', 'sqlalchemy', 'tdjson', 'tdjson.libs', 'tzdata',
+})
+_BACKEND_DISTRIBUTIONS = _BACKEND_PACKAGES | {'pillow'}
+_STATE_DIRECTORIES = frozenset({
+    'sample_data', 'data', 'node_modules', '.local-browsers', 'logs',
+    'telegram_browser_profile', 'quark_browser_profile', 'qianniu_browser_profile',
+    '.product-drafts', '.server-sync', '.channel-catalog', '.channel-previews',
+    '.channel-avatars', '.previews', '.unverified', '.telegram-api-downloads',
+    '.telegram-tdlib-downloads',
+})
+_STATE_FILES = frozenset({
+    'telegram-settings.json', 'database-tunnel.json', 'pipeline-browser.json',
+    'workbench-tasks.json', 'manifest.json', 'channels.json', 'channel-catalog.json',
+    'name-memory.json', 'cookies', 'login data', 'local state', 'history',
+    'preferences', 'secure preferences',
+})
+_STATE_SUFFIXES = ('.session', '.session-journal', '.session-wal', '.session-shm',
+                   '.sqlite3', '.sqlite3-wal', '.sqlite3-shm', '.sqlite', '.sqlite-wal',
+                   '.sqlite-shm', '.db', '.db-wal', '.db-shm', '.key', '.log')
+
+
+def _contains_state(relative: Path) -> bool:
+    parts = tuple(part.lower() for part in relative.parts)
+    name = parts[-1]
+    return (
+        any(part in _STATE_DIRECTORIES or part.startswith((
+            'telegram_browser_profile', 'quark_browser_profile', 'qianniu_browser_profile',
+        )) or '-tdlib-' in part for part in parts)
+        or name in _STATE_FILES or name.endswith(_STATE_SUFFIXES)
+        or bool(re.search(r'\.log\.\d+$', name))
+        or (name.endswith('.local.json') and parts != ('test.local.json',))
+        or (name.endswith('.pem') and parts != (
+            'resources', 'backend', '_internal', 'certifi', 'cacert.pem',
+        ))
+    )
+
+
+def _allowlisted(relative: Path, *, directory: bool) -> bool:
+    parts = tuple(part.lower() for part in relative.parts)
+    if len(parts) == 1:
+        return parts[0] in ({'resources', 'locales'} if directory else _ROOT_FILES)
+    if parts[0] == 'locales':
+        return not directory and len(parts) == 2 and bool(
+            re.fullmatch(r'[a-z]{2,3}(?:-[a-z0-9]{2,3})?\.pak', parts[1]))
+    if parts[0] != 'resources':
+        return False
+    if len(parts) == 2:
+        return parts[1] == 'backend' if directory else parts[1] in _RESOURCE_FILES
+    if parts[1] != 'backend':
+        return False
+    if len(parts) == 3:
+        return parts[2] == '_internal' if directory else parts[2] == _BACKEND_EXECUTABLE
+    if parts[2] != '_internal':
+        return False
+    runtime = parts[3:]
+    if len(runtime) == 1 and not directory:
+        return runtime[0] == 'base_library.zip' or runtime[0].endswith(('.dll', '.pyd'))
+    # Package trees include their own tests, metadata, native libraries and assets.
+    if runtime[0] in _BACKEND_PACKAGES:
+        return True
+    metadata = re.fullmatch(r'([a-z0-9_]+)-[0-9][a-z0-9_.+!-]*\.dist-info', runtime[0])
+    if metadata and metadata.group(1) in _BACKEND_DISTRIBUTIONS:
+        return True
+    if runtime[0] == 'xianyu_pipeline':
+        return len(runtime) == 1 or runtime[1] == 'static'
+    return runtime == ('third_party',) or runtime == ('third_party', 'quarkpan.license')
 
 
 def package(folder: Path, example: Path, archive: Path) -> None:
@@ -13,32 +96,33 @@ def package(folder: Path, example: Path, archive: Path) -> None:
     if archive.exists():
         raise ValueError('Desktop archive already exists')
     sample = json.loads(example.read_text(encoding='utf-8'))
+    if not isinstance(sample, dict):
+        raise ValueError('Sample configuration must be a JSON object')
     secrets = ('telegram_api_id', 'telegram_api_hash', 'quark_cookie', 'data_server_enabled',
                'data_server_db_password', 'data_server_token', 'browser_executable_path')
     if any(sample.get(key) for key in secrets):
         raise ValueError('Sample configuration contains account values')
     for required in ('XianYuMaterialDesktop.exe', 'resources/app.asar',
-                     'resources/backend/XianYuMaterialPipeline_v57_electron_backend.exe'):
+                     'resources/backend/XianYuMaterialPipeline_v58_electron_backend.exe'):
         if not (folder / required).is_file():
             raise ValueError('Desktop distribution is incomplete')
-    if json.loads((folder / 'test.local.json').read_text(encoding='utf-8')) != sample:
-        raise ValueError('Desktop configuration differs from clean sample')
-    files = sorted(path for path in folder.rglob('*') if path.is_file())
-    for path in folder.rglob('*'):
-        parts = path.relative_to(folder).parts
-        ca_bundle = path.relative_to(folder).as_posix() == 'resources/backend/_internal/certifi/cacert.pem'
-        if (path.is_symlink() or any(part.lower() in {
-            'sample_data', 'data', 'node_modules', '.local-browsers', 'logs',
-            'telegram_browser_profile', 'quark_browser_profile', 'qianniu_browser_profile',
-            '.product-drafts', '.server-sync', '.channel-catalog', '.channel-previews',
-        } for part in parts) or path.name.lower().endswith(('.session', '.session-journal', '.key', '.log'))
-                or path.name.lower().endswith(('.session-wal', '.session-shm', '.sqlite3', '.sqlite3-wal', '.sqlite3-shm'))
-                or any(part.lower().startswith(('telegram_browser_profile', 'quark_browser_profile',
-                                                'qianniu_browser_profile')) or '-tdlib-' in part.lower()
-                       for part in parts)
-                or (path.suffix.lower() == '.pem' and not ca_bundle)
-                or path.name in {'telegram-settings.json', 'database-tunnel.json', 'pipeline-browser.json'}):
+    files = []
+    for path in sorted(folder.rglob('*')):
+        relative = path.relative_to(folder)
+        if path.is_symlink() or not path.resolve().is_relative_to(folder) or _contains_state(relative):
             raise ValueError('Desktop distribution contains runtime or account state')
+        if not _allowlisted(relative, directory=path.is_dir()):
+            raise ValueError('Desktop distribution contains a file outside the allowlist: '
+                             + relative.as_posix())
+        if path.is_file():
+            files.append(path)
+    for configuration in ('test.local.json', 'resources/test.example.json'):
+        try:
+            contents = json.loads((folder / configuration).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            raise ValueError('Desktop configuration missing or invalid: ' + configuration) from None
+        if contents != sample:
+            raise ValueError('Desktop configuration differs from clean sample: ' + configuration)
     temporary = archive.with_name('.' + archive.name + '.' + uuid4().hex + '.tmp')
     try:
         with ZipFile(temporary, 'w', compression=ZIP_DEFLATED, compresslevel=6) as output:

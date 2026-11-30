@@ -11,7 +11,7 @@ from package_desktop import package
 def desktop_package(tmp_path):
     folder = tmp_path / 'Desktop'
     for name in ('XianYuMaterialDesktop.exe', 'resources/app.asar',
-                 'resources/backend/XianYuMaterialPipeline_v57_electron_backend.exe',
+                 'resources/backend/XianYuMaterialPipeline_v58_electron_backend.exe',
                  'resources/backend/_internal/certifi/cacert.pem'):
         item = folder / name
         item.parent.mkdir(parents=True, exist_ok=True)
@@ -20,6 +20,7 @@ def desktop_package(tmp_path):
     example = tmp_path / 'example.json'
     example.write_text(json.dumps(sample), encoding='utf-8')
     (folder / 'test.local.json').write_text(json.dumps(sample), encoding='utf-8')
+    (folder / 'resources/test.example.json').write_text(json.dumps(sample), encoding='utf-8')
     return folder, example, tmp_path / 'Desktop.zip'
 
 
@@ -29,6 +30,7 @@ def test_desktop_archive_includes_clean_configuration_and_ca_bundle(desktop_pack
     with ZipFile(archive) as zipped:
         assert zipped.testzip() is None
         assert json.loads(zipped.read('Desktop/test.local.json')) == json.loads(example.read_text())
+        assert json.loads(zipped.read('Desktop/resources/test.example.json')) == json.loads(example.read_text())
         assert 'Desktop/resources/backend/_internal/certifi/cacert.pem' in zipped.namelist()
     with pytest.raises(ValueError, match='already exists'):
         package(folder, example, archive)
@@ -39,7 +41,13 @@ def test_desktop_archive_includes_clean_configuration_and_ca_bundle(desktop_pack
                                     'database-tunnel.json', 'logs/runtime.txt', 'resources/account.session-wal',
                                     'resources/account.session-shm', 'resources/account.sqlite3',
                                     'quark_browser_profile_v2/Cookies', 'telegram-tdlib-account/db.binlog',
-                                    '.product-drafts/records.json', '.server-sync/queue.json'])
+                                    '.product-drafts/records.json', '.server-sync/queue.json',
+                                    'resources/backend/_internal/qrcode/ACCOUNT.local.json',
+                                    'resources/backend/_internal/qrcode/WORKBENCH-TASKS.JSON',
+                                    'resources/backend/_internal/qrcode/telegram-settings.json',
+                                    'resources/backend/_internal/qrcode/account.db',
+                                    'resources/backend/_internal/qrcode/Cookies',
+                                    'resources/backend/_internal/qrcode/runtime.log.1'])
 def test_desktop_archive_rejects_runtime_and_account_files(desktop_package, filename):
     folder, example, archive = desktop_package
     item = folder / filename
@@ -56,3 +64,89 @@ def test_desktop_archive_rejects_changed_config(desktop_package):
     with pytest.raises(ValueError, match='configuration'):
         package(folder, example, archive)
     assert not archive.exists()
+
+
+@pytest.mark.parametrize('filename', [
+    'resources/backend/_internal/config/pipeline.local.json',
+    'resources/backend/_internal/workbench-tasks.json',
+])
+def test_desktop_archive_rejects_extra_local_configuration_and_history(desktop_package, filename):
+    folder, example, archive = desktop_package
+    item = folder / filename
+    item.parent.mkdir(parents=True, exist_ok=True)
+    item.write_text(json.dumps({'fixture': 'PRIVATE'}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        package(folder, example, archive)
+    assert not archive.exists()
+
+
+def test_desktop_archive_rejects_account_values_in_embedded_sample(desktop_package):
+    folder, example, archive = desktop_package
+    (folder / 'resources/test.example.json').write_text(
+        json.dumps({'quark_cookie': 'PRIVATE'}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        package(folder, example, archive)
+    assert not archive.exists()
+
+
+@pytest.mark.parametrize('configuration', ['test.local.json', 'resources/test.example.json'])
+def test_desktop_archive_requires_both_configuration_templates(desktop_package, configuration):
+    folder, example, archive = desktop_package
+    (folder / configuration).unlink()
+    with pytest.raises(ValueError, match='configuration'):
+        package(folder, example, archive)
+    assert not archive.exists()
+
+
+@pytest.mark.parametrize('configuration', ['test.local.json', 'resources/test.example.json'])
+@pytest.mark.parametrize('contents', ['invalid-json', '{"recent_message_limit":17}'])
+def test_desktop_archive_requires_exact_clean_templates(desktop_package, configuration, contents):
+    folder, example, archive = desktop_package
+    (folder / configuration).write_text(contents, encoding='utf-8')
+    with pytest.raises(ValueError, match='configuration'):
+        package(folder, example, archive)
+    assert not archive.exists()
+
+
+@pytest.mark.parametrize('filename', [
+    'personal-notes.txt', 'resources/account.json',
+    'resources/backend/_internal/settings.json',
+    'resources/backend/_internal/unknown-package/readme.txt',
+])
+def test_desktop_archive_rejects_files_outside_distribution_allowlist(desktop_package, filename):
+    folder, example, archive = desktop_package
+    item = folder / filename
+    item.parent.mkdir(parents=True, exist_ok=True)
+    item.write_text('PRIVATE', encoding='utf-8')
+    with pytest.raises(ValueError, match='allowlist'):
+        package(folder, example, archive)
+    assert not archive.exists()
+
+
+def test_desktop_archive_preserves_electron_and_backend_resources(desktop_package):
+    folder, example, archive = desktop_package
+    filenames = (
+        'chrome_100_percent.pak', 'chrome_200_percent.pak', 'dxcompiler.dll',
+        'electron_wer.dll', 'LICENSE', 'LICENSES.chromium.html', 'version',
+        'locales/en-US.pak', 'locales/es-419.pak', 'locales/fil.pak',
+        'resources/start_database_tunnel.ps1',
+        'resources/backend/_internal/python314.dll',
+        'resources/backend/_internal/_ssl.pyd',
+        'resources/backend/_internal/base_library.zip',
+        'resources/backend/_internal/tdjson.libs/tdjson.dll',
+        'resources/backend/_internal/psycopg_binary.libs/libpq.dll',
+        'resources/backend/_internal/qrcode/tests/test_qrcode.py',
+        'resources/backend/_internal/sqlalchemy-2.0.55.dist-info/licenses/LICENSE',
+        'resources/backend/_internal/playwright/driver/package/browsers.json',
+        'resources/backend/_internal/tzdata/zoneinfo/UTC',
+        'resources/backend/_internal/xianyu_pipeline/static/workbench.js',
+        'resources/backend/_internal/third_party/QuarkPan.LICENSE',
+    )
+    for filename in filenames:
+        item = folder / filename
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b'fixture')
+    package(folder, example, archive)
+    with ZipFile(archive) as zipped:
+        assert {f'Desktop/{filename}' for filename in filenames} <= set(zipped.namelist())
+        assert 'Desktop/resources/backend/_internal/certifi/cacert.pem' in zipped.namelist()

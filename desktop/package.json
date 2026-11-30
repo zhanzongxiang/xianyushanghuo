@@ -1,6 +1,6 @@
 {
   "name": "xianyu-material-desktop",
-  "version": "0.57.0",
+  "version": "0.58.0",
   "private": true,
   "description": "Desktop host for the XianYu material workbench",
   "main": "main.cjs",

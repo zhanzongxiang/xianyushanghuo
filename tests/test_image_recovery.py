@@ -20,15 +20,19 @@ from xianyu_pipeline.channel_catalog import ChannelCatalog
 @pytest.fixture
 def image_server(tmp_path):
     output = tmp_path / "output"
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "model.rar").write_bytes(b"cached archive")
+    (inbox / "other.rar").write_bytes(b"later archive")
     catalog = ChannelCatalog(output)
     catalog.preview_root.mkdir(parents=True)
     image = catalog.preview_root / "existing.jpg"
     image.write_bytes(b"\xff\xd8\xfffixture")
     catalog.merge("example_channel", {"messages": [
-        {"message_id": 10, "chat": "example_channel", "filename": "model.rar",
+        {"message_id": 10, "chat": "example_channel", "filename": "model.rar", "size": 14,
          "cover_path": str(image), "cover_status": "ready", "cover_quality": "preview",
          "full_cover_path": str(image), "full_status": "ready", "full_quality": "large"},
-        {"message_id": 9, "chat": "example_channel", "filename": "other.rar",
+        {"message_id": 9, "chat": "example_channel", "filename": "other.rar", "size": 13,
          "cover_status": "pending", "full_status": "loading"}],
         "oldest_scanned_id": 9, "has_more": True})
     config = tmp_path / "config.json"
@@ -140,3 +144,32 @@ def test_scan_failure_does_not_leave_pending_covers(image_server):
     pending = next(row for row in rows if row["message_id"] == 8)
     assert pending["cover_status"] == "cancelled"
     assert pending["cover_error"]
+
+
+def test_local_imported_rar_has_task_image_on_startup_without_telegram_request(image_server):
+    address, base = image_server
+    tasks = get(address, "/api/workbench")["tasks"]
+    task = next(task for task in tasks if task["filename"] == "model.rar")
+    assert task["chat"] == "local-inbox" and task["message_id"] == 0
+    assert len(task["images"]) == 1
+    assert not (base / "calls").exists()
+    with urlopen(address + task["images"][0]["url"]) as response:
+        assert response.headers.get_content_type() == "image/jpeg"
+        assert response.read() == b"\xff\xd8\xfffixture"
+        assert "immutable" in response.headers["Cache-Control"]
+    with urlopen(address + task["images"][0]["url"].split("?")[0]) as response:
+        assert response.read() == b"\xff\xd8\xfffixture"
+        assert "no-cache" in response.headers["Cache-Control"]
+
+
+def test_later_channel_picture_recovers_previously_empty_task(image_server):
+    address, _ = image_server
+    before = next(task for task in get(address, "/api/workbench")["tasks"] if task["filename"] == "other.rar")
+    assert before["images"] == []
+    assert request(address, "/api/channel-cover", {"id": 9})[0] == 200
+    wait_done(address)
+    after = next(task for task in get(address, "/api/workbench")["tasks"] if task["id"] == before["id"])
+    assert len(after["images"]) == 1
+    assert after["download_status"] == before["download_status"]
+    with urlopen(address + after["images"][0]["url"]) as response:
+        assert response.read() == b"\xff\xd8\xffrepaired"

@@ -2173,9 +2173,25 @@ dialog::backdrop {
 .heading p, body[data-view=messages] .heading p { font-size: 11.5px; margin: 1px 0 0; }
 .heading-actions button, .heading-actions .button { min-height: 32px; padding: 5px 12px; font-size: 12.5px; }
 
-/* Hide duplicate channel switcher on desktop since sidebar already lists all channels */
-@media (min-width: 901px) {
-  body[data-view=messages] .channel-switcher { display: none; }
+/* Channel selection and current-source actions share the page heading. */
+body[data-view=messages] .heading { flex-direction: row; flex-wrap: wrap; }
+body[data-view=messages] .page-heading-title { flex: 1 1 360px; }
+body[data-view=messages] #page-title { white-space: nowrap; }
+body[data-view=messages] #page-subtitle { display: none; }
+.heading .channel-switcher { flex: 1; padding: 0; max-width: 360px; }
+.heading .channel-picker { width: 100%; }
+.heading #channel-select { height: 44px; }
+.channel-heading-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.channel-source-actions { display: inline-flex; align-items: center; gap: 6px; }
+.heading-actions .icon-button { flex: 0 0 32px; width: 32px; height: 32px; padding: 6px; }
+.channel-source-actions [aria-disabled=true] { opacity: 0.45; pointer-events: none; }
+@media (max-width: 600px) {
+  body[data-view=messages] .page-heading-title { flex-wrap: wrap; flex-basis: 100%; gap: 8px; }
+  .heading .channel-switcher { flex-basis: 100%; max-width: none; }
+  body[data-view=messages] .heading-actions { width: 100%; flex-wrap: wrap; gap: 4px; }
+  .channel-heading-actions { gap: 4px; }
+  body[data-view=messages] .heading-actions .icon-button { padding: 6px; }
+  .heading .channel-options { max-height: min(260px, 36dvh); }
 }
 
 /* Streamlined gallery toolbar & tabs */
@@ -2283,3 +2299,350 @@ body[data-view=messages] main > .alerts { order: 2; }
 body[data-view=messages] main > .heading { order: 3; }
 body[data-view=messages] main > #channels-section { order: 4; }
 body[data-view=messages] main > #channel-messages-section { order: 5; }
+
+/* ===========================
+   Tech Studio Motion, HUD & Interactive Effects Layer
+   =========================== */
+:root {
+  --cyan: #22d3ee;
+  --cyan-soft: rgba(34, 211, 238, 0.14);
+  --tech-grid: rgba(52, 211, 153, 0.055);
+  --tech-glow: radial-gradient(600px circle at var(--mx, 50%) var(--my, 50%), rgba(16, 185, 129, 0.13), transparent 42%);
+}
+
+/* 1. Precision Coordinate Grid & Ambient Studio Lighting */
+main {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 22% 0%, rgba(16, 185, 129, 0.075), transparent 65%),
+    radial-gradient(ellipse 55% 40% at 85% 10%, rgba(34, 211, 238, 0.045), transparent 60%),
+    radial-gradient(var(--tech-grid) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+  background-attachment: fixed;
+}
+
+.channel-messages-section {
+  background-color: transparent;
+}
+
+/* Subtle top energy hairline under topbar */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(16, 185, 129, 0.45) 35%, rgba(34, 211, 238, 0.35) 65%, transparent 100%);
+  pointer-events: none;
+}
+
+/* 2. Keyframe Library */
+@keyframes tech-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tech-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tech-panel-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tech-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tech-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes tech-radar-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6); }
+  70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+@keyframes tech-radar-amber {
+  0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65); }
+  70% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+}
+
+@keyframes tech-stream-flow {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@keyframes tech-scan-sweep {
+  0% { transform: translateY(-100%); opacity: 0; }
+  15% { opacity: 0.9; }
+  85% { opacity: 0.9; }
+  100% { transform: translateY(420%); opacity: 0; }
+}
+
+@keyframes tech-sheen {
+  0% { transform: translateX(-140%) skewX(-22deg); }
+  100% { transform: translateX(260%) skewX(-22deg); }
+}
+
+/* 3. Brand Mark & Live Radar Heartbeat */
+.brand-mark {
+  position: relative;
+  overflow: hidden;
+  transition: transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1.2), box-shadow 240ms ease;
+}
+.brand:hover .brand-mark {
+  transform: scale(1.06) rotate(-4deg);
+  box-shadow: 0 0 22px rgba(16, 185, 129, 0.55);
+}
+
+.status-dot {
+  animation: tech-radar-pulse 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.status-dot.busy {
+  animation: tech-radar-amber 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.status-dot.unknown, .status-dot.error {
+  animation: none;
+}
+
+/* 4. Primary Button Specular Sheen & Tactile Micro-Feedback */
+button.primary {
+  position: relative;
+  overflow: hidden;
+}
+button.primary::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.38), transparent);
+  transform: translateX(-140%) skewX(-22deg);
+  pointer-events: none;
+}
+button.primary:hover:enabled::before {
+  animation: tech-sheen 650ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+button:active:not(:disabled), .button:active {
+  transform: scale(0.975);
+}
+
+/* 5. Staggered Display Animations for Cards, Tasks & Metrics */
+.metric,
+.channel-message,
+.task,
+.channel-row,
+.form-section {
+  animation: tech-card-in 320ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+.metric:nth-child(2), .channel-message:nth-child(2), .task:nth-child(2) { animation-delay: 35ms; }
+.metric:nth-child(3), .channel-message:nth-child(3), .task:nth-child(3) { animation-delay: 70ms; }
+.metric:nth-child(4), .channel-message:nth-child(4), .task:nth-child(4) { animation-delay: 105ms; }
+.channel-message:nth-child(5), .task:nth-child(5) { animation-delay: 135ms; }
+.channel-message:nth-child(6), .task:nth-child(6) { animation-delay: 165ms; }
+.channel-message:nth-child(7) { animation-delay: 195ms; }
+.channel-message:nth-child(8) { animation-delay: 225ms; }
+.channel-message:nth-child(n+9) { animation-delay: 250ms; }
+
+/* 6. Cursor-Tracking Tech Spotlight on Interactive Cards */
+.channel-message,
+.metric,
+.task {
+  position: relative;
+}
+.channel-message::before,
+.metric::before,
+.task::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(320px circle at var(--mx, -200px) var(--my, -200px), rgba(16, 185, 129, 0.14), rgba(34, 211, 238, 0.05) 38%, transparent 70%);
+  opacity: 0;
+  transition: opacity 220ms ease;
+  pointer-events: none;
+  z-index: 1;
+}
+.channel-message:hover::before,
+.metric:hover::before,
+.task:hover::before {
+  opacity: 1;
+}
+
+/* 7. 3D Asset Cover Holographic Scan-Line & HUD Corner Reticles */
+.channel-message .channel-message-cover {
+  position: relative;
+  overflow: hidden;
+}
+.channel-message-cover img {
+  transition: transform 420ms cubic-bezier(0.2, 0.85, 0.25, 1), filter 320ms ease;
+}
+.channel-message:hover .channel-message-cover img {
+  transform: scale(1.045);
+  filter: contrast(1.04) brightness(1.03);
+}
+/* Laser scan sweep on hover */
+.channel-message .channel-message-cover::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 48px;
+  background: linear-gradient(180deg, transparent 0%, rgba(16, 185, 129, 0.16) 72%, rgba(52, 211, 153, 0.72) 96%, rgba(34, 211, 238, 0.85) 100%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.channel-message:hover .channel-message-cover::after {
+  animation: tech-scan-sweep 1.25s cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+/* Precision corner reticle accent */
+.channel-message .channel-message-cover::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 12px;
+  height: 12px;
+  border-top: 1.5px solid rgba(52, 211, 153, 0.75);
+  border-right: 1.5px solid rgba(52, 211, 153, 0.75);
+  border-radius: 0 3px 0 0;
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+  z-index: 3;
+}
+.channel-message:hover .channel-message-cover::before,
+.channel-message.selected .channel-message-cover::before {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* 8. Animated Data-Stream Shimmer on Live Progress Bars */
+.track > span,
+.resource-transfer-progress span {
+  background-image: linear-gradient(
+    90deg,
+    #0ea572 0%,
+    #34d399 35%,
+    #22d3ee 50%,
+    #34d399 65%,
+    #0ea572 100%
+  );
+  background-size: 200% 100%;
+  animation: tech-stream-flow 2.2s linear infinite;
+}
+.track.amber > span,
+.resource-transfer-progress span {
+  background-image: linear-gradient(
+    90deg,
+    #d97706 0%,
+    #fbbf24 45%,
+    #fde68a 52%,
+    #fbbf24 60%,
+    #d97706 100%
+  );
+  background-size: 200% 100%;
+  animation: tech-stream-flow 1.8s linear infinite;
+}
+.track.error > span {
+  animation: none;
+  background-image: none;
+  background-color: var(--red);
+}
+
+/* 9. Batch Action Dock Awakening Glow when Resources Selected */
+.channel-messages-section > .channel-batch {
+  position: relative;
+  transition: border-color 240ms ease, box-shadow 240ms ease, background 240ms ease;
+}
+.channel-messages-section > .channel-batch:has(#channel-download-selected:not(:disabled)) {
+  border-top-color: rgba(16, 185, 129, 0.55);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.1) 0%, #10141b 100%);
+  box-shadow: 0 -8px 28px rgba(16, 185, 129, 0.14);
+}
+
+/* 10. Smooth Panel, Inspector, Toast & Dialog Animations */
+body[data-view=messages] .channels-section:not([hidden]) {
+  animation: tech-panel-drop 220ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+.resource-inspector:not([hidden]),
+.inspector #detail-content:not([hidden]) {
+  animation: tech-drawer-in 240ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+.notice:not([hidden]) {
+  animation: tech-toast-in 260ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
+}
+dialog[open] {
+  animation: tech-dialog-in 220ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+/* Sidebar active nav energy pulse */
+.nav-item {
+  transition: background 180ms ease, color 180ms ease, transform 180ms ease;
+}
+.nav-item:hover {
+  transform: translateX(2px);
+}
+.nav-item.active {
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.22);
+}
+
+/* Reduced-motion accessibility guarantee */
+@media (prefers-reduced-motion: reduce) {
+  .metric, .channel-message, .task, .channel-row, .form-section,
+  .status-dot, .status-dot.busy, .track > span, .resource-transfer-progress span,
+  .notice, dialog[open], .resource-inspector, body[data-view=messages] .channels-section {
+    animation: none !important;
+  }
+  .channel-message:hover .channel-message-cover::after,
+  button.primary:hover:enabled::before {
+    animation: none !important;
+  }
+  .channel-message:hover .channel-message-cover img,
+  .nav-item:hover,
+  .brand:hover .brand-mark {
+    transform: none !important;
+  }
+}

@@ -97,8 +97,8 @@ def check_forum(page, fixture: Fixture, origin: str, label: str, unique: str):
     page.locator(".nav-item[data-view='messages']").click()
     page.locator("#channel-topic-select").wait_for(state="visible")
     page.wait_for_function("document.getElementById('channel-topic-select').value === '40'")
-    assert "STL Files" in page.locator("#page-title").inner_text()
-    assert "@forum_models" in page.locator("#page-subtitle").inner_text()
+    assert "STL Files" in page.locator("#channel-topic-select option:checked").inner_text()
+    assert "@forum_models" in page.locator("#channel-active-hint").inner_text()
     page.locator("#scan-channel").click()
     page.locator(".channel-message h2").wait_for(state="visible")
     assert page.locator(".channel-message h2 button").get_attribute("title") == "topic-40.rar"

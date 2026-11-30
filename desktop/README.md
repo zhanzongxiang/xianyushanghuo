@@ -24,7 +24,7 @@ Electron 45.5.0、@electron/packager 20.3.1、playwright-core 1.58.2 已固定�
 验收已打包程序：
 
 ```powershell
-node check-desktop.cjs --executable ../outputs/XianYuMaterialDesktop_v57/XianYuMaterialDesktop.exe
+node check-desktop.cjs --executable ../outputs/XianYuMaterialDesktop_v58/XianYuMaterialDesktop.exe
 ```
 
 构建：在项目根目录执行：
@@ -35,10 +35,11 @@ powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1
 powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1 -ElectronMirror https://npmmirror.com/mirrors/electron/
 ```
 
-脚本默认先构建 XianYuMaterialPipeline_v57_electron_backend；已有该后台包时可增加
--BackendDir .\outputs\XianYuMaterialPipeline_v57_electron_backend。
+脚本默认先构建 XianYuMaterialPipeline_v58_electron_backend；已有该后台包时可增加
+-BackendDir .\outputs\XianYuMaterialPipeline_v58_electron_backend。
 -ElectronCustomDir 可覆盖镜像版本目录格式，默认 {{ version }}；未指定镜像时沿用官方地址
 或现有 ELECTRON_MIRROR / ELECTRON_CUSTOM_DIR 环境变量，脚本结束后恢复环境变量。
-产物位于 outputs/XianYuMaterialDesktop_v57 及同名 ZIP；同名产物存在时拒绝覆盖。
+产物位于 outputs/XianYuMaterialDesktop_v58 及同名 ZIP；同名产物存在时拒绝覆盖。
+v58 包含频道消息页顶部下拉切换及获取按钮旁的打开、编辑、删除操作。
 
 当前没有托盘、自动更新或安装卸载入口。桌面打包不改变业务功能或下载速度。

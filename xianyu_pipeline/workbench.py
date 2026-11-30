@@ -279,20 +279,60 @@ class TransferStore:
 
     def cache_preview(self, identity: str, source: Path, message_id: int = 0) -> None:
         """Copy an already validated catalog cover into this task's owned directory."""
+        self.cache_previews(identity, [(source, message_id)])
+
+    def has_preview(self, identity: str) -> bool:
+        task = self.get(identity)
+        for index in range(len(task.get("image_paths", []))):
+            try:
+                self.preview(identity, index)
+                return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def cache_previews(self, identity: str, sources: list[tuple[Path, int]]) -> bool:
         with self.lock:
             task = self.get(identity)
             root = Path(task["storage_root"]).resolve()
-            if any(Path(path).resolve().is_relative_to(root) and image_type(Path(path))
-                   for path in task.get("image_paths", [])):
-                return
-            if not image_type(source):
-                return
-            folder = root / ".previews" / identity
-            folder.mkdir(parents=True, exist_ok=True)
-            target = folder / f"channel-cover{source.suffix.lower()}"
-            shutil.copyfile(source, target)
-            self.update(identity, image_paths=[str(target.resolve())], image_source="channel_cover",
-                        image_message_ids=[message_id] if message_id else [], image_group_id="")
+            if self.has_preview(identity):
+                return False
+            folder = (root / ".previews" / identity).resolve()
+            if not folder.is_relative_to(root):
+                raise ValueError("展示图目录不在素材目录内")
+            paths, message_ids = [], []
+            for index, (source, message_id) in enumerate(sources[:5]):
+                try:
+                    if not image_type(source):
+                        continue
+                    folder.mkdir(parents=True, exist_ok=True)
+                    target = (folder / f"channel-cover-{index}{source.suffix.lower()}").resolve()
+                    if not target.is_relative_to(folder):
+                        raise ValueError("展示图不在任务预览目录内")
+                    shutil.copyfile(source, target)
+                    paths.append(str(target.resolve()))
+                    if message_id:
+                        message_ids.append(message_id)
+                except OSError:
+                    logging.warning("频道缓存图片复制失败，任务=%s", identity)
+            if not paths:
+                return False
+            self.update(identity, image_paths=paths, image_source="channel_cover",
+                        image_message_ids=message_ids, image_group_id="")
+            return True
+
+    def recover_catalog_previews(self, catalog) -> int:
+        with self.lock:
+            missing = [copy.deepcopy(task) for task in self.tasks.values()
+                       if not task.get("record_removed_at") and not task.get("remote_device")
+                       and not self.has_preview(task["id"])]
+        restored = 0
+        for identity, sources in catalog.task_previews(missing).items():
+            try:
+                restored += self.cache_previews(identity, sources)
+            except (OSError, ValueError):
+                logging.warning("任务图片恢复失败，任务=%s", identity)
+        return restored
 
     def enrich(self, identity: str) -> None:
         """Read bounded raster previews only; never extract archive paths verbatim."""
@@ -376,9 +416,17 @@ class TransferStore:
         with self.lock:
             rows = copy.deepcopy([row for row in self.tasks.values() if not row.get("record_removed_at")])
         for row in rows:
-            row.pop("storage_root", None)
-            row["images"] = [{"url": f"/api/preview/{row['id']}/{index}", "name": Path(path).name}
-                             for index, path in enumerate(row.pop("image_paths", []))]
+            root = row.pop("storage_root", str(self.config.inbox_dir))
+            row["images"] = []
+            for index, value in enumerate(row.pop("image_paths", [])):
+                path = Path(value)
+                url = f"/api/preview/{row['id']}/{index}"
+                try:
+                    if path.resolve().is_relative_to(Path(root).resolve()):
+                        url += f"?v={image_version(path)}"
+                except (OSError, ValueError):
+                    pass
+                row["images"].append({"url": url, "name": path.name})
             # Stale progress must never keep displaying a moving rate.
             if row["download_status"] == "downloading":
                 from datetime import datetime, timezone

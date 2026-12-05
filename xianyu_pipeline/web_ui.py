@@ -2007,7 +2007,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     logging.info("界面已启动：http://%s:%s", host, port)
     try:
         if desktop is not None:
-            desktop.start(server, state)
+            desktop.start(server, state, is_busy=lambda: telegram_login.active)
         server.serve_forever()
     except KeyboardInterrupt:
         pass

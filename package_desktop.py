@@ -18,8 +18,8 @@ _ROOT_FILES = frozenset({
     'ffmpeg.dll', 'libegl.dll', 'libglesv2.dll', 'vk_swiftshader.dll',
     'vk_swiftshader_icd.json', 'vulkan-1.dll',
 })
-_RESOURCE_FILES = frozenset({'app.asar', 'test.example.json', 'start_database_tunnel.ps1'})
-_BACKEND_EXECUTABLE = 'xianyumaterialpipeline_v58_electron_backend.exe'
+_RESOURCE_FILES = frozenset({'app.asar', 'test.example.json', 'start_database_tunnel.ps1', 'app-update.yml', 'elevate.exe'})
+_BACKEND_EXECUTABLE = 'xianyumaterialpipeline_v60_electron_backend.exe'
 _BACKEND_PACKAGES = frozenset({
     'bcrypt', 'certifi', 'cryptg', 'cryptography', 'greenlet', 'httpx', 'nacl',
     'pil', 'playwright', 'psycopg', 'psycopg_binary', 'psycopg_binary.libs',
@@ -74,7 +74,7 @@ def _allowlisted(relative: Path, *, directory: bool) -> bool:
     if parts[1] != 'backend':
         return False
     if len(parts) == 3:
-        return parts[2] == '_internal' if directory else parts[2] == _BACKEND_EXECUTABLE
+        return parts[2] == '_internal' if directory else parts[2] in {_BACKEND_EXECUTABLE, 'xianyumaterialpipeline.exe'}
     if parts[2] != '_internal':
         return False
     runtime = parts[3:]
@@ -91,10 +91,8 @@ def _allowlisted(relative: Path, *, directory: bool) -> bool:
     return runtime == ('third_party',) or runtime == ('third_party', 'quarkpan.license')
 
 
-def package(folder: Path, example: Path, archive: Path) -> None:
-    folder, example, archive = folder.resolve(), example.resolve(), archive.resolve()
-    if archive.exists():
-        raise ValueError('Desktop archive already exists')
+def validate(folder: Path, example: Path, *, installer: bool = False) -> list[Path]:
+    folder, example = folder.resolve(), example.resolve()
     sample = json.loads(example.read_text(encoding='utf-8'))
     if not isinstance(sample, dict):
         raise ValueError('Sample configuration must be a JSON object')
@@ -102,8 +100,8 @@ def package(folder: Path, example: Path, archive: Path) -> None:
                'data_server_db_password', 'data_server_token', 'browser_executable_path')
     if any(sample.get(key) for key in secrets):
         raise ValueError('Sample configuration contains account values')
-    for required in ('XianYuMaterialDesktop.exe', 'resources/app.asar',
-                     'resources/backend/XianYuMaterialPipeline_v58_electron_backend.exe'):
+    backend = 'XianYuMaterialPipeline.exe' if installer else 'XianYuMaterialPipeline_v60_electron_backend.exe'
+    for required in ('XianYuMaterialDesktop.exe', 'resources/app.asar', 'resources/backend/' + backend):
         if not (folder / required).is_file():
             raise ValueError('Desktop distribution is incomplete')
     files = []
@@ -116,13 +114,25 @@ def package(folder: Path, example: Path, archive: Path) -> None:
                              + relative.as_posix())
         if path.is_file():
             files.append(path)
-    for configuration in ('test.local.json', 'resources/test.example.json'):
+    if installer and (folder / 'test.local.json').exists():
+        raise ValueError('Installer must not contain a writable local configuration')
+    if installer and not (folder / 'resources/app-update.yml').is_file():
+        raise ValueError('Installer update configuration is missing')
+    for configuration in (('resources/test.example.json',) if installer else ('test.local.json', 'resources/test.example.json')):
         try:
             contents = json.loads((folder / configuration).read_text(encoding='utf-8'))
         except (OSError, ValueError):
             raise ValueError('Desktop configuration missing or invalid: ' + configuration) from None
         if contents != sample:
             raise ValueError('Desktop configuration differs from clean sample: ' + configuration)
+    return files
+
+
+def package(folder: Path, example: Path, archive: Path) -> None:
+    folder, example, archive = folder.resolve(), example.resolve(), archive.resolve()
+    if archive.exists():
+        raise ValueError('Desktop archive already exists')
+    files = validate(folder, example)
     temporary = archive.with_name('.' + archive.name + '.' + uuid4().hex + '.tmp')
     try:
         with ZipFile(temporary, 'w', compression=ZIP_DEFLATED, compresslevel=6) as output:
@@ -140,6 +150,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('folder', type=Path)
     parser.add_argument('example', type=Path)
-    parser.add_argument('archive', type=Path)
+    parser.add_argument('archive', type=Path, nargs='?')
+    parser.add_argument('--validate-installer', action='store_true')
     args = parser.parse_args()
-    package(args.folder, args.example, args.archive)
+    if args.validate_installer:
+        files = validate(args.folder, args.example, installer=True)
+        print(f'Installer clean distribution: PASS ({len(files)} files)')
+    elif args.archive:
+        package(args.folder, args.example, args.archive)
+    else:
+        parser.error('archive is required unless --validate-installer is used')

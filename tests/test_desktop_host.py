@@ -36,6 +36,39 @@ def test_desktop_stop_waits_for_worker_save(monkeypatch):
     assert stopped.wait(2)
 
 
+@pytest.mark.parametrize('busy_kind', ['task', 'login', 'idle'])
+def test_desktop_update_atomically_rejects_busy_state(monkeypatch, busy_kind, capsys):
+    from types import SimpleNamespace
+    import io
+
+    state = SimpleNamespace(control_lock=threading.Lock(), lock=threading.Lock(),
+                            stop_event=threading.Event(), running=busy_kind == 'task')
+    host = DesktopHost()
+    accepted = threading.Event()
+
+    class Input:
+        def __iter__(self):
+            yield json.dumps({'command': 'prepare-update', 'ticket': 'a' * 32})
+            accepted.set()
+            yield json.dumps({'command': 'shutdown'})
+
+    server_done = threading.Event()
+    server = SimpleNamespace(server_address=('127.0.0.1', 12345), shutdown=server_done.set)
+    monkeypatch.setattr(sys, 'stdin', Input())
+    host.start(server, state, is_busy=lambda: busy_kind == 'login')
+    if busy_kind == 'idle':
+        assert server_done.wait(2)
+        assert host.closing.is_set()
+        assert not accepted.is_set()
+    else:
+        assert accepted.wait(2)
+        state.running = False
+        assert server_done.wait(2)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    response = next(line for line in lines if line['event'] == 'desktop-update')
+    assert response['accepted'] == (busy_kind == 'idle')
+
+
 @pytest.mark.parametrize('close_pipe', [False, True])
 def test_desktop_real_server_owns_dynamic_port_and_exits_on_parent_close(tmp_path, close_pipe):
     config = tmp_path / 'desktop-fixture.json'

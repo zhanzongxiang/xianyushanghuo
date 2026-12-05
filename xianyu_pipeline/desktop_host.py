@@ -12,12 +12,26 @@ class DesktopHost:
     def __init__(self):
         self.closing = threading.Event()
 
-    def start(self, server, state):
+    def start(self, server, state, *, is_busy=None):
         def listen():
             for line in sys.stdin:
                 try:
                     command = json.loads(line)
                 except ValueError:
+                    continue
+                if (isinstance(command, dict) and set(command) == {"command", "ticket"}
+                        and command["command"] == "prepare-update"
+                        and isinstance(command["ticket"], str) and len(command["ticket"]) == 32):
+                    with state.control_lock:
+                        with state.lock:
+                            busy = state.running
+                        accepted = not busy and not (is_busy and is_busy())
+                        if accepted:
+                            self.closing.set()
+                    print(json.dumps({"event": "desktop-update", "ticket": command["ticket"],
+                                      "accepted": accepted}), flush=True)
+                    if accepted:
+                        break
                     continue
                 if command == {"command": "shutdown"}:
                     break

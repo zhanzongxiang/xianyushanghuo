@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>应用更新</title>
+  <link rel="stylesheet" href="update.css">
+</head>
+<body>
+  <main>
+    <h1>应用更新</h1>
+    <p id="version"></p>
+    <p id="status" role="status" aria-live="polite">正在读取版本信息</p>
+    <progress id="progress" max="100" value="0" hidden></progress>
+    <p id="error" role="alert"></p>
+    <div class="actions">
+      <button id="check">检查更新</button>
+      <button id="download" hidden>下载更新</button>
+      <button id="install" hidden>重启并安装</button>
+    </div>
+  </main>
+  <script src="update-renderer.js"></script>
+</body>
+</html>

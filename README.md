@@ -16,7 +16,8 @@ ZIP/RAR、Telegram 会话、账号凭证、代理与磁盘路径保留本机，�
 `47.113.126.29` 只提供数据库，无需部署项目或额外数据接口，支持数据库 TLS 或 SSH 隧道连接；
 建库和配置步骤见 [数据库连接说明](deploy/README.md)，旧版 HTTP 数据服务配置继续兼容。
 第一版仅同步业务数据，不提供云端执行队列；术语表和系统配置继续保留本机。
-Electron 桌面版提供独立 Windows 窗口，完整解压后运行 `XianYuMaterialDesktop.exe`；
+Electron 桌面版提供独立 Windows 窗口，当前 v61 双击单个 EXE 安装，支持 GitHub 自动更新；
+旧便携版完整解压后运行 `XianYuMaterialDesktop.exe`。
 使用与构建说明见 [桌面版说明](desktop/README.md)，原方案见 [桌面版方案](docs/desktop-packaging-plan.md)。
 分发包使用空凭证配置，首次使用须在设置中配置账号及保存目录；无需另装 Python 或 Node.js。
 
@@ -153,7 +154,16 @@ Copy-Item config\test.example.json config\test.local.json
 
 本地界面仅使用 Telegram API。填写 API ID/Hash 后点击“首次登录 Telegram”，默认在页面弹窗显示二维码，使用已登录的手机 Telegram 扫码确认。二维码到期自动刷新，也可切换到手机号及验证码登录；开启两步验证时在同一弹窗输入密码。授权成功后复用原有本机会话，频道读取和 Telethon 下载无需分别登录。关闭弹窗取消未完成的授权，登录期间暂停新任务和配置修改；命令行 `--telegram-api-login` 仍保留终端登录方式。TDLib 使用单独的“登录 TDLib”入口。夸克网页上传仍需浏览器程序路径；夸克 CLI/WSL 上传需要在设置页填写 CLI 执行参数并先完成夸克 CLI 授权。API Hash、Telegram 会话和夸克 CLI 授权只保存在本机，不会从界面读取接口返回；验证码、密码和二维码令牌不写入配置或日志。旧 Web 模式配置需在设置中保存一次以迁移。
 
+Telegram 扫码窗口如果一直显示“正在获取二维码”，先检查 Windows“设置 → 时间和语言 →
+日期和时间”中的自动设置时间，并点击“立即同步”后重试。旧版直接使用本机时钟判断
+二维码到期，时钟快几分钟时会反复刷新。v60 已按 Telegram 校正后的时间计算有效期，
+并使用单调计时器检查图片和倒计时；连接阶段持续等待时还需检查 Telegram 代理。
+
 ## TDLib 下载引擎
+
+桌面安装版 v61 提供单个 EXE 安装文件和 GitHub 自动更新，设置中可打开“版本与更新”。
+账号与配置保存在固定用户目录，更新前检查运行任务和未保存表单；首次启动可导入旧配置。
+具体安装、迁移及发布流程见 `desktop/README.md`。
 
 Telegram 网络自动并行检测浏览器 Ghelper 与本地代理，优先使用可用的浏览器线路。
 本地地址沿用设置，留空检测 `socks5://127.0.0.1:7890`。消息、图片与两种下载引擎

@@ -27,7 +27,7 @@ class TelegramLogin:
         self.cancel_requested = False
         self.png = None
         self.qr_revision = ""
-        self.expires_at = 0
+        self.qr_deadline = 0
         self.data = {"state": "idle", "active": False, "authorized": False,
                      "auth_pending": False, "error": "", "ticket": "", "method": "qr"}
 
@@ -41,7 +41,7 @@ class TelegramLogin:
             result = dict(self.data)
             if self.png is not None and self.data["state"] == "qr":
                 result.update(qr_url=f"/api/telegram-auth/qr?ticket={self.data['ticket']}&v={self.qr_revision}",
-                              expires_in=max(0, int(self.expires_at - time.time())))
+                              expires_in=max(0, int(self.qr_deadline - time.monotonic())))
             return result
 
     def _state(self, state, **values):
@@ -113,7 +113,7 @@ class TelegramLogin:
         with self.lock:
             self._ticket(ticket)
             if (self.data["state"] != "qr" or self.png is None
-                    or revision != self.qr_revision or time.time() >= self.expires_at):
+                    or revision != self.qr_revision or time.monotonic() >= self.qr_deadline):
                 raise ValueError("Telegram 二维码已过期或暂未生成")
             return self.png
 
@@ -199,16 +199,26 @@ class TelegramLogin:
         while True:
             self._state("qr_pending")
             qr = await self._request(client.qr_login())
+            # Token expiry is server UTC; Telethon's default wait uses the local clock.
+            state = getattr(getattr(client, "_sender", None), "_state", None)
+            offset = getattr(state, "time_offset", 0)
+            lifetime = qr.expires.timestamp() - (time.time() + offset)
+            deadline = time.monotonic() + lifetime
             output = io.BytesIO()
             qrcode.make(qr.url).save(output, format="PNG")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
             # Register the login-token handler before exposing the image to a browser.
-            waiter = asyncio.create_task(qr.wait())
+            waiter = asyncio.create_task(qr.wait(timeout=remaining))
             try:
                 await asyncio.sleep(0)
                 with self.lock:
                     self.png, self.qr_revision = output.getvalue(), uuid4().hex
-                    self.expires_at = qr.expires.timestamp()
+                    self.qr_deadline = deadline
                     self.data.update(state="qr", auth_pending=False, error="")
+                logging.info("Telegram 登录二维码已生成，有效期约 %d 秒；服务器时间校正=%d 秒",
+                             remaining, offset)
                 await waiter
                 return
             except (TimeoutError, errors.AuthTokenExpiredError):

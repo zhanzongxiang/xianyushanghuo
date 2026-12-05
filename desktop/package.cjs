@@ -8,11 +8,11 @@ const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const NAME = 'XianYuMaterialDesktop_v58';
+const NAME = 'XianYuMaterialDesktop_v60';
 
 async function main() {
-  const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v58_electron_backend'));
-  const exe = 'XianYuMaterialPipeline_v58_electron_backend.exe';
+  const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v60_electron_backend'));
+  const exe = 'XianYuMaterialPipeline_v60_electron_backend.exe';
   const target = path.join(ROOT, 'outputs', NAME);
   if (fs.existsSync(target) || fs.existsSync(target + '.zip')) throw new Error('Desktop output already exists');
   for (const file of [exe, '_internal']) {
@@ -24,11 +24,12 @@ async function main() {
     console.log('Preparing desktop files...');
     const app = path.join(stage, 'app');
     fs.mkdirSync(app);
-    for (const name of ['main.cjs', 'backend.cjs', 'security.cjs']) {
+    for (const name of ['main.cjs', 'backend.cjs', 'security.cjs', 'app-paths.cjs', 'updates.cjs',
+      'preload.cjs', 'update-preload.cjs', 'update.html', 'update.css', 'update-renderer.js']) {
       fs.copyFileSync(path.join(__dirname, name), path.join(app, name));
     }
     fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({
-      name: 'xianyu-material-desktop', version: '0.58.0', main: 'main.cjs',
+      name: 'xianyu-material-desktop', version: '0.60.0', main: 'main.cjs',
       description: 'XianYu material workbench', author: 'XianYu Material Pipeline',
     }, null, 2));
     const cleanBackend = path.join(stage, 'backend');
@@ -44,7 +45,7 @@ async function main() {
     const [built] = await packager({ dir: app, name: 'XianYuMaterialDesktop', platform: 'win32', arch: 'x64',
       electronVersion, electronZipDir: path.dirname(electronZip), out: path.join(stage, 'output'),
       asar: true, overwrite: false,
-      appVersion: '0.58.0', appCopyright: 'XianYu Material Pipeline',
+      appVersion: '0.60.0', appCopyright: 'XianYu Material Pipeline',
       extraResource: [cleanBackend, path.join(ROOT, 'config/test.example.json'),
         path.join(ROOT, 'start_database_tunnel.ps1')],
     });

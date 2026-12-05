@@ -4,14 +4,14 @@ from zipfile import ZipFile
 
 import pytest
 
-from package_desktop import package
+from package_desktop import package, validate
 
 
 @pytest.fixture
 def desktop_package(tmp_path):
     folder = tmp_path / 'Desktop'
     for name in ('XianYuMaterialDesktop.exe', 'resources/app.asar',
-                 'resources/backend/XianYuMaterialPipeline_v58_electron_backend.exe',
+                 'resources/backend/XianYuMaterialPipeline_v60_electron_backend.exe',
                  'resources/backend/_internal/certifi/cacert.pem'):
         item = folder / name
         item.parent.mkdir(parents=True, exist_ok=True)
@@ -150,3 +150,31 @@ def test_desktop_archive_preserves_electron_and_backend_resources(desktop_packag
     with ZipFile(archive) as zipped:
         assert {f'Desktop/{filename}' for filename in filenames} <= set(zipped.namelist())
         assert 'Desktop/resources/backend/_internal/certifi/cacert.pem' in zipped.namelist()
+
+
+def installer_fixture(desktop_package):
+    folder, example, _ = desktop_package
+    (folder / 'test.local.json').unlink()
+    (folder / 'resources/backend/XianYuMaterialPipeline_v60_electron_backend.exe').rename(
+        folder / 'resources/backend/XianYuMaterialPipeline.exe')
+    (folder / 'resources/app-update.yml').write_text('provider: github\nowner: zhanzongxiang\nrepo: xianyushanghuo\n')
+    return folder, example
+
+
+def test_installer_validates_blank_template_without_runtime_config(desktop_package):
+    folder, example = installer_fixture(desktop_package)
+    assert validate(folder, example, installer=True)
+
+
+def test_installer_rejects_local_configuration_even_when_blank(desktop_package):
+    folder, example = installer_fixture(desktop_package)
+    (folder / 'test.local.json').write_text(example.read_text())
+    with pytest.raises(ValueError, match='writable local'):
+        validate(folder, example, installer=True)
+
+
+def test_installer_requires_update_feed(desktop_package):
+    folder, example = installer_fixture(desktop_package)
+    (folder / 'resources/app-update.yml').unlink()
+    with pytest.raises(ValueError, match='update configuration'):
+        validate(folder, example, installer=True)

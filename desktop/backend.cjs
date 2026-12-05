@@ -68,6 +68,42 @@ class Backend extends EventEmitter {
     this.child.stdin.end(JSON.stringify({ command: 'shutdown' }) + NEWLINE);
     await this.exited;
   }
+
+  async prepareUpdate() {
+    if (!this.child || this.dead) throw new Error('Backend is unavailable');
+    const ticket = randomBytes(16).toString('hex');
+    return new Promise((resolve, reject) => {
+      let buffer = '';
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.child.stdout.removeListener('data', data);
+        this.child.removeListener('exit', exit);
+      };
+      const exit = () => { cleanup(); reject(new Error('Backend exited before update preparation')); };
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Backend update preparation timed out')); }, 10000);
+      const data = chunk => {
+        buffer += chunk.toString('utf8');
+        let newline;
+        while ((newline = buffer.indexOf(NEWLINE)) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          try {
+            const message = JSON.parse(line);
+            if (message.event === 'desktop-update' && message.ticket === ticket && typeof message.accepted === 'boolean') {
+              cleanup();
+              if (message.accepted) this.exited.then(() => resolve(true));
+              else resolve(false);
+              return;
+            }
+          } catch {}
+        }
+        if (buffer.length > 16384) buffer = '';
+      };
+      this.child.stdout.on('data', data);
+      this.child.once('exit', exit);
+      this.child.stdin.write(JSON.stringify({ command: 'prepare-update', ticket }) + NEWLINE);
+    });
+  }
 }
 
 module.exports = { Backend };

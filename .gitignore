@@ -9,6 +9,9 @@ __pycache__/
 build*/
 dist*/
 outputs/
+/XianYuMaterialDesktop_v*.zip
+/XianYuMaterialDesktop-Setup-*.exe
+/XianYuMaterialDesktop-Setup-*.exe.blockmap
 *.spec
 
 data/

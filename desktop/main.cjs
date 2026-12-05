@@ -1,13 +1,17 @@
-const { app, BrowserWindow, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const { existsSync, mkdirSync, copyFileSync, constants, readFileSync } = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { pathToFileURL } = require('node:url');
 const { Backend } = require('./backend.cjs');
 const { workbenchURL, externalURL, downloadFilename } = require('./security.cjs');
+const { prepareData } = require('./app-paths.cjs');
+const { Updates } = require('./updates.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const TITLE = '闲鱼素材工作台';
+const INSTALLED = app.isPackaged && require('./package.json').distribution === 'installer';
 const argv = process.argv.slice(app.isPackaged ? 1 : 2);
 function option(name) {
   const index = argv.indexOf(name);
@@ -18,7 +22,9 @@ function option(name) {
 const dataDir = option('--desktop-data-dir');
 app.setName('XianYuMaterialDesktop');
 if (dataDir) app.setPath('userData', dataDir);
-let window, backend, quitting = false, stopped = false, closePending = false;
+else if (INSTALLED && process.env.LOCALAPPDATA) app.setPath('userData', path.join(process.env.LOCALAPPDATA, 'XianYuMaterialDesktop'));
+let window, backend, updates, updateWindow, origin, updateTimer;
+let quitting = false, stopped = false, closePending = false;
 
 function focusWindow() {
   if (!window) return;
@@ -29,7 +35,21 @@ function focusWindow() {
 
 async function prepare() {
   const base = app.isPackaged ? path.dirname(process.execPath) : ROOT;
-  const config = option('--config') || path.join(base, app.isPackaged ? 'test.local.json' : 'config/test.local.json');
+  const explicitConfig = option('--config');
+  const example = app.isPackaged ? path.join(process.resourcesPath, 'test.example.json') : path.join(ROOT, 'config/test.example.json');
+  let legacyConfig = '';
+  if (INSTALLED && !explicitConfig && !existsSync(path.join(app.getPath('userData'), 'test.local.json'))) {
+    const choice = await dialog.showMessageBox({ type: 'question', title: TITLE,
+      message: '首次启动', detail: '可以导入旧版 test.local.json，继续使用原下载目录和任务记录。',
+      buttons: ['全新开始', '导入旧版配置'], defaultId: 0, cancelId: 0, noLink: true });
+    if (choice.response === 1) {
+      const selected = await dialog.showOpenDialog({ title: '选择旧版配置文件', properties: ['openFile'],
+        filters: [{ name: 'JSON 配置', extensions: ['json'] }] });
+      if (!selected.canceled) legacyConfig = selected.filePaths[0];
+    }
+  }
+  const config = INSTALLED ? prepareData({ base, userData: app.getPath('userData'), example, explicitConfig, legacyConfig })
+    : explicitConfig || path.join(base, app.isPackaged ? 'test.local.json' : 'config/test.local.json');
   if (!existsSync(config)) {
     mkdirSync(path.dirname(config), { recursive: true });
     copyFileSync(app.isPackaged ? path.join(process.resourcesPath, 'test.example.json')
@@ -45,10 +65,80 @@ async function prepare() {
       '-File', tunnel, '-ConfigPath', config], { windowsHide: true, timeout: 30000 });
   }
   const executable = option('--backend') || (app.isPackaged
-    ? path.join(process.resourcesPath, 'backend/XianYuMaterialPipeline_v58_electron_backend.exe') : '');
+    ? path.join(process.resourcesPath, INSTALLED ? 'backend/XianYuMaterialPipeline.exe' : 'backend/XianYuMaterialPipeline_v60_electron_backend.exe') : '');
   const command = executable || option('--python') || path.join(ROOT, '.venv/Scripts/python.exe');
   if (!existsSync(command)) throw new Error('Missing backend');
-  return { command, args: [...(executable ? [] : [path.join(ROOT, 'run_pipeline.py')]), '--config', config], base };
+  return { command, args: [...(executable ? [] : [path.join(ROOT, 'run_pipeline.py')]), '--config', config],
+    base: INSTALLED ? path.dirname(config) : base };
+}
+
+async function showUpdates() {
+  if (updateWindow && !updateWindow.isDestroyed()) { updateWindow.show(); updateWindow.focus(); return; }
+  updateWindow = new BrowserWindow({ width: 480, height: 350, minWidth: 420, minHeight: 320, parent: window,
+    title: '应用更新', autoHideMenuBar: true, resizable: true,
+    webPreferences: { preload: path.join(__dirname, 'update-preload.cjs'), sandbox: true,
+      contextIsolation: true, nodeIntegration: false, webSecurity: true },
+  });
+  updateWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  updateWindow.webContents.on('will-navigate', event => event.preventDefault());
+  updateWindow.on('closed', () => { updateWindow = null; });
+  await updateWindow.loadFile(path.join(__dirname, 'update.html'));
+}
+
+async function beforeUpdateInstall() {
+  if (quitting || closePending || !window || window.isDestroyed()) return false;
+  const response = await fetch(origin + '/api/workbench', { signal: AbortSignal.timeout(5000) });
+  if (!response.ok) return false;
+  const state = await response.json();
+  const dirty = await window.webContents.executeJavaScript(
+    "Boolean(document.getElementById('config-dirty')?.textContent || window.ProductDrafts?.hasUnsaved() || document.getElementById('draft-template-dialog')?.open)");
+  if (state.running || state.telegram_login?.active || dirty) return false;
+  quitting = true;
+  window.setTitle('正在保存并更新 · ' + TITLE);
+  try {
+    if (!await backend.prepareUpdate()) {
+      quitting = false;
+      window.setTitle(TITLE);
+      return false;
+    }
+    clearInterval(updateTimer);
+    stopped = true;
+    return true;
+  } catch { quitting = false; throw new Error('Backend did not stop'); }
+}
+
+function prepareUpdates() {
+  const enabled = INSTALLED && existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+  const updater = enabled ? require('electron-updater').autoUpdater : new (require('node:events').EventEmitter)();
+  updates = new Updates(updater, { version: app.getVersion(), enabled, beforeInstall: beforeUpdateInstall,
+    installFailed: () => {
+      if (!stopped) return;
+      dialog.showErrorBox(TITLE, '更新安装程序未能启动。数据已保存，请重新启动工作台后重试更新。');
+      app.quit();
+    },
+  });
+  ipcMain.handle('desktop:updates', event => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
+      || !workbenchURL(event.senderFrame.url, origin)) throw new Error('Invalid update request');
+    void showUpdates();
+    return true;
+  });
+  ipcMain.handle('desktop:update-action', (event, command) => {
+    if (!updateWindow || event.sender !== updateWindow.webContents || event.senderFrame !== updateWindow.webContents.mainFrame
+      || event.senderFrame.url !== pathToFileURL(path.join(__dirname, 'update.html')).href) throw new Error('Invalid update action');
+    if (!['status', 'check', 'download', 'install'].includes(command)) throw new Error('Invalid update command');
+    return updates[command]();
+  });
+  updates.on('change', state => {
+    if (window && !window.isDestroyed()) window.setProgressBar(state.phase === 'downloading' ? state.percent / 100 : -1);
+    if (state.phase === 'available' || state.phase === 'ready') void showUpdates();
+  });
+  if (enabled) {
+    const first = setTimeout(() => void updates.check(), 10000);
+    first.unref();
+    updateTimer = setInterval(() => void updates.check(), 4 * 60 * 60 * 1000);
+    updateTimer.unref();
+  }
 }
 
 async function closeDesktop() {
@@ -60,6 +150,7 @@ async function closeDesktop() {
       buttons: ['继续使用', '保存并退出'], defaultId: 0, cancelId: 0, noLink: true });
     if (response.response !== 1) return;
     quitting = true;
+    clearInterval(updateTimer);
     window.setTitle('正在保存并退出 · ' + TITLE);
     window.webContents.setIgnoreMenuShortcuts(true);
     await backend?.stop();
@@ -78,10 +169,10 @@ async function start() {
       app.quit();
     }
   });
-  const origin = await backend.start();
+  origin = await backend.start();
   window = new BrowserWindow({ width: 1440, height: 960, minWidth: 860, minHeight: 620,
     title: TITLE, backgroundColor: '#f5f7f6', show: false, autoHideMenuBar: true,
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
       allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
   });
   const session = window.webContents.session;
@@ -114,10 +205,13 @@ async function start() {
   window.on('close', event => {
     if (!stopped) { event.preventDefault(); void closeDesktop(); }
   });
+  prepareUpdates();
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: TITLE, submenu: [
     { role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' }, { type: 'separator' },
     { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
     { role: 'selectAll', label: '全选' }, { type: 'separator' },
+    { label: '应用更新', click: () => void showUpdates() },
+    { label: '打开应用数据目录', click: () => void shell.openPath(app.getPath('userData')) },
     { label: '退出', accelerator: 'Alt+F4', click: () => void closeDesktop() },
   ] }]));
   await window.loadURL(origin + '/');

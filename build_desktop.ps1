@@ -8,12 +8,11 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $desktop = Join-Path $root 'desktop'
 if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw 'Node.js and npm are required for building.' }
-if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v58')) { throw 'Desktop output already exists.' }
-if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v58.zip')) { throw 'Desktop ZIP already exists.' }
+if (Test-Path -LiteralPath (Join-Path $root 'outputs/XianYuMaterialDesktop_v61_installer')) { throw 'Installer output already exists.' }
 if (-not $BackendDir) {
-    & (Join-Path $root 'build_portable.ps1') -Name 'XianYuMaterialPipeline_v58_electron_backend'
+    & (Join-Path $root 'build_portable.ps1') -Name 'XianYuMaterialPipeline_v61_electron_backend'
     if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
-    $BackendDir = Join-Path $root 'outputs/XianYuMaterialPipeline_v58_electron_backend'
+    $BackendDir = Join-Path $root 'outputs/XianYuMaterialPipeline_v61_electron_backend'
 }
 $BackendDir = (Resolve-Path -LiteralPath $BackendDir).Path
 $previousMirror = $env:ELECTRON_MIRROR
@@ -34,7 +33,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Desktop dependencies failed to install.' }
     & npm.cmd test
     if ($LASTEXITCODE -ne 0) { throw 'Desktop checks failed.' }
-    & node package.cjs $BackendDir
+    & node build-installer.cjs $BackendDir
     if ($LASTEXITCODE -ne 0) { throw 'Desktop build or acceptance failed.' }
 } finally {
     $env:ELECTRON_MIRROR = $previousMirror

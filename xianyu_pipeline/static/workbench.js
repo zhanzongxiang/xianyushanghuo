@@ -2993,6 +2993,12 @@
   $("quark-cli-check").addEventListener("click", () => void configuredAction("/api/quark-cli-check", "quark-cli", "已请求检查夸克 CLI 授权"));
   $("quark-api-check").addEventListener("click", () => void configuredAction("/api/quark-api-check", "quark-api", "已请求检查夸克 API 登录及目标目录"));
   window.addEventListener("popstate", () => setView(new URLSearchParams(location.search).get("view"), false));
+  if (window.desktopApp?.updates && $("desktop-settings")) {
+    $("desktop-settings").hidden = false;
+    $("desktop-updates").addEventListener("click", () => {
+      void window.desktopApp.updates().catch(() => setError("action", "无法打开应用更新，请重新启动后重试"));
+    });
+  }
   window.addEventListener("beforeunload", (event) => { if (state.configDirty || window.ProductDrafts?.hasUnsaved()) { event.preventDefault(); event.returnValue = ""; } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshAll(); });
 

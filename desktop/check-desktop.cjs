@@ -51,6 +51,13 @@ async function main() {
       return preferences.contextIsolation && preferences.sandbox && !preferences.nodeIntegration;
     }), true);
     await page.goto(origin + '/?view=settings');
+    const updateOpened = app.waitForEvent('window');
+    await page.locator('#desktop-updates').click();
+    const updatePage = await updateOpened;
+    await updatePage.locator('#status').waitFor();
+    assert.equal(await updatePage.evaluate(() => typeof require), 'undefined');
+    assert.equal(await updatePage.evaluate(() => typeof process), 'undefined');
+    await updatePage.close();
     await page.locator('#recent_message_limit').fill('17');
     await page.locator('#save-config').click();
     await page.waitForFunction(() => document.getElementById('config-dirty').textContent === '');

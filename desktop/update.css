@@ -1,0 +1,14 @@
+:root { color-scheme: light; font-family: "Microsoft YaHei", sans-serif; color: #202a27; background: #f6f8f7; }
+body { margin: 0; }
+main { padding: 28px; }
+h1 { margin: 0 0 18px; font-size: 22px; font-weight: 600; letter-spacing: 0; }
+p { margin: 10px 0; line-height: 1.6; overflow-wrap: anywhere; }
+#version { color: #63716b; font-size: 13px; }
+#error { color: #a53535; font-size: 13px; min-height: 22px; }
+progress { width: 100%; height: 14px; accent-color: #26775b; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+button { padding: 9px 15px; border: 1px solid #c7d0cb; border-radius: 6px; background: white; color: inherit; cursor: pointer; font: inherit; font-size: 13px; }
+button:hover { background: #eaf2ee; }
+button:disabled { cursor: wait; opacity: .55; }
+button:focus-visible { outline: 2px solid #26775b; outline-offset: 3px; }
+[hidden] { display: none; }

@@ -37,6 +37,8 @@ class FakeClient:
         self.connect_error = None
         self.inputs = []
         self.session = SimpleNamespace(close=self.close_session)
+        self._sender = SimpleNamespace(_state=SimpleNamespace(time_offset=0))
+        self.wait_timeouts = []
         self.loop = self.confirmation = None
 
     def close_session(self):
@@ -61,15 +63,18 @@ class FakeClient:
 
         class QR:
             url = f"tg://login?token=PRIVATE-QR-TOKEN-{count}"
-            expires = datetime.now(timezone.utc) + timedelta(seconds=30)
+            expires = datetime.now(timezone.utc) + timedelta(seconds=30 + client._sender._state.time_offset)
 
-            async def wait(self):
+            async def wait(self, timeout=None):
+                if timeout is None:
+                    timeout = (self.expires - datetime.now(timezone.utc)).total_seconds()
+                client.wait_timeouts.append(timeout)
                 client.waiters += 1
                 try:
                     if client.expire_first and count == 1:
                         await asyncio.sleep(.08)
                         raise TimeoutError
-                    await client.confirmation.wait()
+                    await asyncio.wait_for(client.confirmation.wait(), timeout)
                     if client.password_needed:
                         raise errors.SessionPasswordNeededError(request=None)
                     client.authorized = True
@@ -159,6 +164,38 @@ def test_existing_authorization_skips_qr_and_releases_session(login):
     login.start()
     assert login.state("ready")["authorized"]
     assert login.client.qr_count == 0 and login.client.closed
+
+
+@pytest.mark.parametrize("offset", [-304, 180, 0])
+def test_qr_expiry_uses_server_clock_and_explicit_wait_timeout(login, offset, caplog):
+    login.client._sender._state.time_offset = offset
+    ticket = login.start()["ticket"]
+    state = login.state("qr")
+    assert 0 < state["expires_in"] <= 30
+    assert login.manager.qr_png(ticket, login.manager.qr_revision).startswith(b"\x89PNG")
+    assert len(login.client.wait_timeouts) == 1
+    assert 0 < login.client.wait_timeouts[0] <= 30
+    assert login.client.qr_count == 1
+    login.client.scan()
+    assert login.state("ready")["authorized"]
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("adjustment", [-3600, 3600])
+def test_clock_adjustment_does_not_invalidate_or_extend_displayed_qr(login, monkeypatch, adjustment):
+    ticket = login.start()["ticket"]
+    login.state("qr")
+    revision = login.manager.qr_revision
+    png = login.manager.qr_png(ticket, revision)
+    local_time = time.time()
+    monkeypatch.setattr(telegram_login.time, "time", lambda: local_time + adjustment)
+    assert 0 < login.manager.status()["expires_in"] <= 30
+    assert login.manager.qr_png(ticket, revision) == png
+    with login.manager.lock:
+        login.manager.qr_deadline = time.monotonic() - 1
+        assert login.manager.status()["expires_in"] == 0
+        with pytest.raises(ValueError, match="已过期"):
+            login.manager.qr_png(ticket, revision)
 
 
 def test_expired_qr_refreshes_and_rejects_old_images(login):

@@ -3,16 +3,11 @@ from __future__ import annotations
 
 import argparse
 import copy
-from contextlib import contextmanager
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import re
-import secrets
-import stat
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -22,111 +17,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from .data_protocol import DIGEST, MAX_ASSET, MAX_JSON, encoded
 from .data_server import image_mime
 from .database_storage import SQLDatabase, database_engine
-
-
-def load_settings(path: Path) -> dict:
-    if path.stat().st_size > 512 * 1024:
-        raise ValueError("Cloud configuration is too large")
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or not isinstance(value.get("grants"), dict):
-        raise ValueError("Invalid cloud configuration")
-    for digest, grant in value["grants"].items():
-        if (not re.fullmatch(DIGEST, digest) or not isinstance(grant, dict)
-                or not isinstance(grant.get("workspace"), str)
-                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", grant["workspace"])
-                or type(grant.get("enabled")) is not bool):
-            raise ValueError("Invalid cloud grant")
-    hosts = value.get("allowed_hosts", [])
-    if (not isinstance(hosts, list) or any(not isinstance(host, str)
-            or not re.fullmatch(r"[a-zA-Z0-9.\[\]:_-]{1,260}", host) for host in hosts)):
-        raise ValueError("Invalid cloud hosts")
-    return value
-
-
-@contextmanager
-def settings_lock(path: Path):
-    with path.with_suffix(path.suffix + ".lock").open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-            if not handle.seek(0, os.SEEK_END):
-                handle.write(b"\0")
-                handle.flush()
-            deadline = time.monotonic() + 15
-            while True:
-                try:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.05)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def update_settings(path: Path, mutate):
-    """Serialize grant updates and publish a complete file, preserving its private mode."""
-    with settings_lock(path):
-        value = load_settings(path)
-        result = mutate(value)
-        _replace_settings(path, value)
-        return result
-
-
-def _replace_settings(path: Path, value: dict):
-    permissions = path.stat()
-    contents = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-    if len(contents.encode("utf-8")) > 512 * 1024:
-        raise ValueError("Cloud configuration is too large")
-    temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            os.chmod(temporary, stat.S_IMODE(permissions.st_mode) & 0o640)
-            if hasattr(os, "chown"):
-                os.chown(temporary, permissions.st_uid, permissions.st_gid)
-            stream.write(contents)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def issue_access(path: Path, workspace: str, label: str = "") -> str:
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", workspace):
-        raise ValueError("Invalid workspace")
-    token = secrets.token_urlsafe(48)
-    def add(value):
-        value["grants"][hashlib.sha256(token.encode()).hexdigest()] = {
-            "workspace": workspace, "label": label[:128], "enabled": True,
-        }
-    update_settings(Path(path), add)
-    return token
-
-
-def revoke_access(path: Path, digest: str):
-    if not re.fullmatch(DIGEST, digest):
-        raise ValueError("Invalid grant digest")
-    def revoke(value):
-        if digest not in value["grants"]:
-            raise ValueError("Unknown grant")
-        value["grants"][digest]["enabled"] = False
-    update_settings(Path(path), revoke)
+from .cloud_grants import GrantStore, load_settings, issue_access, revoke_access
+from .cloud_admin import CloudAdmin, initialize_admin
 
 
 def create_gateway(address, settings_path: Path, *, engine=None):
     settings_path = Path(settings_path)
     settings = load_settings(settings_path)
+    grants = GrantStore(settings_path)
+    grants.load()  # Fail closed if the configured authorization file is missing or invalid.
     if engine is None:
         values = settings["database"]
         config = SimpleNamespace(**{
@@ -153,13 +52,31 @@ def create_gateway(address, settings_path: Path, *, engine=None):
         def log_message(self, *args):
             pass
 
-        def respond(self, status, value, mime="application/json; charset=utf-8"):
+        def respond(self, status, value, mime="application/json; charset=utf-8", *, headers=None):
+            # Drain only small, bounded unread bodies before closing a rejected
+            # HTTP/1.0 request. Otherwise Windows may reset the socket before the
+            # peer receives its 401/403 response. Never parse or execute them.
+            if not getattr(self, "body_read", False) and self.command in {"POST", "PUT"}:
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if 0 < length <= 4096 and not self.headers.get("Transfer-Encoding"):
+                    self.rfile.read(length)
+                self.body_read = True
+            if status == 200 and getattr(self, "native_digest", None):
+                grants.record_success(self.native_digest, sync=urlsplit(self.path).path == "/v1/sync")
             body = encoded(value).encode() if isinstance(value, dict) else value
             self.send_response(status)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+            for key, val in (headers or {}).items():
+                self.send_header(key, val)
             self.end_headers()
             self.wfile.write(body)
 
@@ -179,11 +96,11 @@ def create_gateway(address, settings_path: Path, *, engine=None):
                 return None
             digest = hashlib.sha256(supplied[7:].encode()).hexdigest()
             try:
-                current = load_settings(settings_path)
+                current = grants.load()
             except (ValueError, OSError, TypeError):
                 self.respond(503, {"message": "授权配置暂时不可用"})
                 return None
-            grant = next((value for key, value in current["grants"].items()
+            grant = next((value for key, value in current.items()
                           if hmac.compare_digest(digest, key)), None)
             if not isinstance(grant, dict) or grant.get("enabled") is not True:
                 self.respond(401, {"message": "授权码无效或已停用"})
@@ -199,6 +116,7 @@ def create_gateway(address, settings_path: Path, *, engine=None):
             # Reuse the initialized schema without acquiring the schema lock per request.
             store = copy.copy(schema)
             store.workspace = workspace
+            self.native_digest = digest
             return store
 
         def read_body(self, limit):
@@ -207,17 +125,26 @@ def create_gateway(address, settings_path: Path, *, engine=None):
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= limit:
                 raise ValueError("Invalid body size")
+            self.body_read = True
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError("Incomplete body")
             return body
 
         def dispatch(self, method):
+            self.native_digest = None
+            self.body_read = False
             try:
+                path = urlsplit(self.path).path
+                if path == "/admin" or path.startswith("/admin/"):
+                    try:
+                        admin.dispatch(self, method)
+                    except KeyError:
+                        self.respond(404, {"message": "授权记录不存在，请刷新列表"})
+                    return
                 store = self.authorize()
                 if store is None:
                     return
-                path = urlsplit(self.path).path
                 if method == "GET" and path == "/v1/health":
                     self.respond(200, {**store.health(), "workspace": store.workspace})
                 elif method == "POST" and path == "/v1/sync":
@@ -260,6 +187,11 @@ def create_gateway(address, settings_path: Path, *, engine=None):
 
     schema = SQLDatabase(engine, "default")
     server = ThreadingHTTPServer(address, Handler)
+    try:
+        admin = CloudAdmin(settings_path, grants, server.server_address)
+    except Exception:
+        server.server_close()
+        raise
     server.daemon_threads = True
     return server
 
@@ -272,8 +204,18 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--issue-workspace")
     actions.add_argument("--revoke-grant", help="SHA256 digest listed in the server grant file")
+    actions.add_argument("--migrate-grants", action="store_true", help="Create the external grants_file from legacy embedded grants; never overwrite")
+    actions.add_argument("--init-admin", metavar="USERNAME", help="Create administrator credentials using an interactive password prompt")
     parser.add_argument("--label", default="")
     args = parser.parse_args()
+    if args.migrate_grants:
+        GrantStore(args.config).migrate()
+        print("Grant storage initialized; existing codes preserved")
+        return
+    if args.init_admin:
+        initialize_admin(args.config, args.init_admin)
+        print("Administrator created; password is stored as a scrypt hash")
+        return
     if args.issue_workspace:
         print(issue_access(args.config, args.issue_workspace, args.label))
         return

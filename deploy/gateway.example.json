@@ -1,5 +1,10 @@
 {
   "allowed_hosts": ["sync.example.com"],
+  "grants_file": "/var/lib/xianyu-cloud/grants.json",
+  "admin": {
+    "credentials_file": "/etc/xianyu-cloud/admin.json",
+    "secure_cookie": true
+  },
   "database": {
     "backend": "mysql",
     "host": "127.0.0.1",

@@ -47,3 +47,5 @@ server_data/
 *.sqlite3-shm
 deploy/*.env
 deploy/gateway.json
+deploy/admin.json
+deploy/grants.json

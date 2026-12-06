@@ -100,6 +100,7 @@ flowchart TD
 | `xianyu_pipeline/runtime.py` | 日志轮转、浏览器路径验证、加解密后端识别和离线自检 |
 | `xianyu_pipeline/download_diagnostics.py` | 结构化诊断、分块计时、离线分析和 ZIP 导出 |
 | `xianyu_pipeline/admin_auth.py` | 可选单管理员登录、会话、限流和认证请求拦截 |
+| `xianyu_pipeline/cloud_gateway.py` / `cloud_admin.py` / `cloud_grants.py` | 客户 HTTPS 同步、独立管理员授权管理、摘要授权与使用记录存储 |
 | `xianyu_pipeline/pipeline.py` | 传统流水线素材复制、ZIP 展开、图片/交付分类、候选及 manifest |
 | `xianyu_pipeline/__init__.py` | 包入口说明 |
 | `xianyu_pipeline/static/workbench.html` | 7 页共享页面结构及 3 个原生对话框 |
@@ -801,3 +802,57 @@ GitHub SHA256，正式最新版本为 v0.62.0。本机此前没有安装版，�
 升级脚本第一次重启断言受 ASAR 旧目录缓存影响误报；修正缓存读取后，独立进程重读安装包、
 核对重启进程、后台接口和完整配置的最终验收通过。Windows 原生窗口控制工具不可用，
 未额外执行重启后窗口的人工式视觉检查；本次不代表另一台干净客户电脑已经更新。
+
+## 23. 2026-12-06：服务器授权码管理
+
+新增服务器 `/admin/` 页面，提供独立管理员登录、生成授权码、按客户备注/空间/摘要搜索、
+按启用与使用状态筛选、启停和二次确认删除。沿用原生 HTML/CSS/JavaScript、本地 Lucide、
+工作台组件样式与变量；不引入前端构建。静态页面为 `static/cloud_admin*.html/css/js`。
+生成结果弹窗一次显示完整码及服务地址，可复制交付信息，关闭后清空明文；列表只提供摘要标识。
+发码表单不因刷新、失败或列表操作被覆盖；保留错误/空/加载状态、键盘关闭和焦点返回。
+
+`cloud_admin.py` 复用 `AdminAuth` 的 scrypt、8小时内存会话、登录限流及退出逻辑，
+使用独立 Cookie `xianyu_cloud_admin`（Path=/admin、HttpOnly、SameSite=Strict、生产 Secure）。
+原工作台默认 Cookie 名称与行为保留。后台缺省不开放，启用时必须配置独立管理员凭证
+及授权状态文件；`--init-admin <账号>` 隐藏交互录入密码，不覆盖已有凭证。
+管理入口验证 Host、Origin、Sec-Fetch-Site，所有写入要求同源 JSON POST；返回 no-store、
+nosniff、frame/referrer/CSP 防护。客户 Bearer 不能管理授权，管理员 Cookie 不能替代客户 Bearer。
+生产必须经 HTTPS，HTTP 管理仅接受回环监听及回环 Host。管理会话在服务重启后失效。
+登录限流按后端对端地址计算，不信任任意转发头；单代理部署时管理登录共享15分钟5次上限。
+
+管理接口：`POST /admin/api/login`、`POST /admin/api/logout`、
+`GET /admin/api/grants?q=&status=all`、`POST /admin/api/grants`（workspace/label），
+`POST /admin/api/grants/<sha256>`（label/enabled）、
+`POST /admin/api/grants/<sha256>/delete`（空对象）。查询按白名单返回元数据，
+不输出明文码、数据库配置或管理员哈希；发码只在201响应中返回完整码。
+工作空间不可原地修改，需重新发码。停用/删除后后续请求立即失效，保留空间中的所有业务数据。
+已开始执行的请求不会被中途取消。
+
+授权文件锁与原子替换抽到 `cloud_grants.py`，网页和原发码/停用 CLI 共用 `GrantStore`。
+可兼容原内嵌 `grants`；新部署使用 `grants_file=/var/lib/xianyu-cloud/grants.json`，
+`--migrate-grants` 一次原子迁移已有摘要、绑定空间和启停状态，不覆盖已有外部文件。
+选择外部存储后文件缺失/损坏即拒绝授权，永不退回旧内嵌授权，避免撤销/删除后旧码复活。
+升级迁移先停止旧服务及旧 CLI 写入；配置路径与管理员凭证改变后重启服务。
+文件保持512 KiB上限，写入超限时拒绝变更并保留原授权文件。关键写入复用跨进程锁、fsync、
+临时文件替换并保持私有权限；新凭证/授权文件不进入提交或客户包。
+
+新码记录发放时间；成功的原生健康检查/同步/图片请求记录首次与最近使用及成功请求次数，
+同步另记最近时间与次数。失败请求不计使用，最近连接不代表在线，健康检查不代表同步完成。
+旧码不补造历史时间或次数，未观察到使用前展示“无历史使用记录”。统计原子写入、重启后保留；
+记录写入失败不影响已提交业务请求，管理页面在本次服务运行期间持续显示统计异常提示，
+重启清除提示但不补造漏记次数。并发停用/删除不会被统计写入恢复。
+本轮未增加设备绑定、客户账号登录、到期计费或在线心跳。
+
+部署模板同步增加独立可写 systemd StateDirectory；`/etc/xianyu-cloud` 内数据库与管理员
+凭证仍只读。nginx 仅转发 `/v1/*` 与 `/admin` 路径，透传原 Host/Origin/Authorization，
+沿用请求/连接限制和无缓存。完整初始化、旧授权迁移、管理入口与密码重置步骤见 `deploy/README.md`。
+现有 v62 客户使用原协议，此后台功能无需客户安装更新；生产服务尚未上线验收。
+
+本轮实际验证：授权管理、客户网关、同步与数据库回归94项通过、1项因未设置独立真实数据库URL跳过；
+Web API、便携包与桌面包检查62项通过、1项未配置真实浏览器环境变量而跳过。
+`check_cloud_admin_ui.py` 使用真实本地HTTP/SQLite和Chrome，在1360×880、390×844、320×720
+均通过，覆盖错误/正确登录、生成失败保留输入、仅一次显示/复制、文本转义、搜索/筛选、使用统计、
+启停后实际客户请求权限变化、删除取消/确认、刷新失败保留列表/表单、焦点返回及退出失效。
+已检查桌面和窄屏截图；`node --check static/cloud_admin.js` 语法检查通过。
+测试出现Windows临时目录清理警告；未进行生产MySQL/HTTPS/nginx/systemd部署验收，
+未构建新客户端安装包、未运行全量pytest、未执行真实账号下载上传。

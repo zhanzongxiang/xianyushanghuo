@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>授权码管理 · 素材工作台</title>
+  <link rel="stylesheet" href="/admin/static/workbench.css">
+  <link rel="stylesheet" href="/admin/static/cloud_admin.css">
+  <script defer src="/admin/static/lucide.js"></script>
+  <script defer src="/admin/static/cloud_admin.js"></script>
+</head>
+<body class="cloud-admin">
+<main>
+  <header class="admin-heading">
+    <div><div class="admin-eyebrow"><i data-lucide="shield-check"></i> 素材工作台 · 服务器管理</div><h1>授权码管理</h1><p>为客户发放云端同步授权，查看使用记录并管理访问权限。</p></div>
+    <button id="logout"><i data-lucide="log-out"></i>退出登录</button>
+  </header>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+  <p id="error" role="alert" hidden></p>
+  <p id="usage-warning" class="admin-warning" hidden>本次服务运行期间发生过统计写入异常，记录可能不完整。请检查服务器授权文件的写入权限。</p>
+  <section class="admin-summary" aria-label="授权统计">
+    <div><span>已发放</span><strong id="total">—</strong></div>
+    <div><span>已启用</span><strong id="enabled">—</strong></div>
+    <div><span>有使用记录</span><strong id="used">—</strong></div>
+    <div><span>已停用</span><strong id="disabled">—</strong></div>
+  </section>
+  <section class="admin-panel" aria-labelledby="issue-title">
+    <h2 id="issue-title"><i data-lucide="key-round"></i>生成授权码</h2>
+    <form id="issue-form">
+      <label>客户备注<input id="grant-label" maxlength="128" placeholder="例如：客户一 · 办公电脑" autocomplete="off"></label>
+      <label>绑定工作空间<input id="grant-workspace" required pattern="[a-zA-Z0-9_-]{1,64}" maxlength="64" placeholder="例如：customer_001" autocomplete="off" aria-describedby="workspace-help"></label>
+      <button class="primary" id="issue" type="submit"><i data-lucide="plus"></i>生成授权码</button>
+    </form>
+    <p id="workspace-help" class="admin-help">不同客户使用不同空间。同一客户多台电脑可绑定同一空间，共享该空间数据。工作空间只接受字母、数字、下划线和短横线。</p>
+  </section>
+  <section class="admin-panel" aria-labelledby="list-title">
+    <div class="admin-list-heading"><h2 id="list-title">已发放授权码</h2><button id="refresh"><i data-lucide="refresh-cw"></i>刷新</button></div>
+    <div class="admin-filters">
+      <label>搜索<input id="search" type="search" maxlength="128" placeholder="客户备注、工作空间或授权标识"></label>
+      <label>筛选<select id="status"><option value="all">全部授权</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="unused">尚未使用</option><option value="used">有使用记录</option><option value="unknown">无历史使用记录</option></select></label>
+    </div>
+    <p class="admin-help">使用状态来自成功的连接、同步和图片请求，不能据此判断设备是否在线。旧授权码从升级后开始记录，历史次数未知。授权标识是摘要，不能作为授权码登录。</p>
+    <p id="loading" role="status">正在读取授权记录…</p>
+    <div id="empty" class="empty-state" hidden><i data-lucide="key-round"></i><h2>暂无授权记录</h2><p id="empty-text">生成第一条授权码后，在这里管理客户访问权限。</p></div>
+    <div id="grant-list" aria-live="polite"></div>
+    <p id="list-count" class="admin-help"></p>
+  </section>
+</main>
+<dialog id="issued-dialog" aria-labelledby="issued-title">
+  <h2 id="issued-title">授权码已生成</h2>
+  <p class="admin-warning">完整授权码仅显示这一次，请复制并妥善交付给客户。关闭后无法再次查看；遗失时请重新发码并停用旧码。</p>
+  <label>服务地址<input id="issued-url" readonly></label>
+  <label>授权码<textarea id="issued-code" readonly rows="3" spellcheck="false"></textarea></label>
+  <p id="issued-detail" class="admin-help"></p>
+  <p id="copy-result" role="status"></p>
+  <div class="admin-dialog-actions"><button id="copy-issued" class="primary"><i data-lucide="copy"></i>复制服务地址与授权码</button><button id="close-issued">完成</button></div>
+</dialog>
+<dialog id="delete-dialog" aria-labelledby="delete-title">
+  <h2 id="delete-title">删除授权码</h2>
+  <p id="delete-detail"></p>
+  <p class="admin-warning">删除后，该码不能再连接云端，且无法恢复。客户本地资料和服务器业务数据保留；需要临时限制访问时，可选择停用。</p>
+  <p id="delete-error" role="alert" hidden></p>
+  <div class="admin-dialog-actions"><button id="cancel-delete" autofocus>取消</button><button id="confirm-delete" class="danger-button">确认删除</button></div>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,54 @@
+.cloud-admin main { display: block; width: min(1160px, 100%); min-width: 0; margin: 0 auto; padding: 32px 24px 56px; }
+.cloud-admin h1 { font-size: 28px; margin: 10px 0 4px; letter-spacing: -.5px; }
+.cloud-admin h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 16px; }
+.cloud-admin p { color: var(--muted); }
+.cloud-admin label { display: flex; flex-direction: column; gap: 7px; color: var(--ink-secondary); min-width: 0; }
+.cloud-admin button { min-height: 40px; }
+.admin-heading, .admin-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.admin-heading { margin-bottom: 26px; align-items: flex-start; }
+.admin-eyebrow { display: flex; align-items: center; gap: 8px; color: var(--green-text); font-size: 12px; }
+.admin-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.admin-summary > div { border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-md); padding: 18px 20px; }
+.admin-summary span { display: block; color: var(--muted); }
+.admin-summary strong { display: block; font-size: 28px; margin-top: 4px; }
+.admin-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 22px; margin-bottom: 20px; }
+#issue-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 16px; align-items: end; }
+.cloud-admin .admin-help { font-size: 12px; line-height: 1.75; margin-bottom: 0; }
+.admin-list-heading { margin-bottom: 16px; }
+.admin-list-heading h2 { margin: 0; }
+.admin-filters { display: grid; grid-template-columns: 1fr 180px; gap: 16px; }
+.admin-grant { border-top: 1px solid var(--line); padding: 20px 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 18px; align-items: start; }
+.admin-grant:first-child { margin-top: 18px; }
+.admin-grant h3 { margin: 0 0 6px; font-size: 14px; }
+.admin-grant p { margin: 4px 0; font-size: 12px; overflow-wrap: anywhere; }
+.admin-grant code { color: var(--ink-secondary); overflow-wrap: anywhere; font-size: 11px; }
+.admin-grant dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 12px; }
+.admin-grant dt { color: var(--muted); }
+.admin-grant dd { margin: 0; overflow-wrap: anywhere; }
+.admin-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-state { display: inline-flex; gap: 6px; margin: 2px 0 8px; flex-wrap: wrap; }
+.cloud-admin #error, .cloud-admin #delete-error { color: var(--red-text); background: var(--red-soft); padding: 10px 12px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.cloud-admin #notice { color: var(--green-text); }
+.cloud-admin .admin-warning { color: var(--amber-text); font-size: 12px; }
+.cloud-admin dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 26px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); color: var(--ink); background: var(--surface); overflow: auto; }
+.cloud-admin dialog[open] { display: block; }
+.cloud-admin dialog label { margin-top: 16px; }
+.admin-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.cloud-admin.admin-login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+.cloud-admin.admin-login main { width: min(430px, 100%); padding: 28px; margin: 0; }
+#login-form { display: grid; gap: 18px; margin-top: 24px; }
+.cloud-admin .empty-state { min-height: 200px; }
+@media (max-width: 760px) {
+  .cloud-admin main { padding: 22px 16px; }
+  .admin-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-summary > div { padding: 14px; }
+  .admin-panel { padding: 18px; }
+  #issue-form { grid-template-columns: 1fr; }
+  .admin-grant { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 420px) {
+  .admin-heading { flex-wrap: wrap; }
+  .admin-filters { grid-template-columns: 1fr; }
+  .cloud-admin dialog { padding: 20px; }
+  .admin-dialog-actions > button { flex: 1 1 100%; }
+}

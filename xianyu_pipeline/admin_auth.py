@@ -34,10 +34,13 @@ def verify_password(password: str, encoded: str) -> bool:
 
 
 class AdminAuth:
-    def __init__(self, credential_file: Path, hosts: set[str], secure: bool = False):
+    def __init__(self, credential_file: Path, hosts: set[str], secure: bool = False, *,
+                 cookie_name: str = COOKIE, cookie_path: str = "/"):
         self.path = credential_file
         self.hosts = hosts
         self.secure = secure
+        self.cookie_name = cookie_name
+        self.cookie_path = cookie_path
         self.lock = threading.Lock()
         self.sessions: dict[str, float] = {}
         self.attempts: dict[str, list[float]] = {}
@@ -64,7 +67,7 @@ class AdminAuth:
         try:
             parsed = SimpleCookie()
             parsed.load(cookie)
-            token = parsed[COOKIE].value if COOKIE in parsed else ""
+            token = parsed[self.cookie_name].value if self.cookie_name in parsed else ""
         except Exception:
             return False
         key = hashlib.sha256(token.encode()).hexdigest()
@@ -93,14 +96,14 @@ class AdminAuth:
     def logout(self, cookie: str):
         try:
             parsed = SimpleCookie(); parsed.load(cookie)
-            token = parsed[COOKIE].value
+            token = parsed[self.cookie_name].value
         except Exception:
             return
         with self.lock:
             self.sessions.pop(hashlib.sha256(token.encode()).hexdigest(), None)
 
     def cookie_header(self, token: str, clear: bool = False) -> str:
-        return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={0 if clear else 28800}" + ("; Secure" if self.secure else "")
+        return f"{self.cookie_name}={token}; Path={self.cookie_path}; HttpOnly; SameSite=Strict; Max-Age={0 if clear else 28800}" + ("; Secure" if self.secure else "")
 
 
 LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>工作台登录</title><style>body{font-family:system-ui;background:#f5f7fb;color:#17243b;display:grid;place-items:center;min-height:95vh}main{background:white;padding:32px;border:1px solid #dce3ed;border-radius:16px;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;border:1px solid #c6d1e0;border-radius:8px}button{background:#245cdb;color:white;cursor:pointer}p{font-size:14px;color:#506079}#error{color:#b42318}</style><main><h2>管理员登录</h2><p>个人工作台 · 不开放注册</p><form id="login"><label>账号<input id="username" autocomplete="username" required maxlength="128"></label><label>密码<input id="password" type="password" autocomplete="current-password" required maxlength="256"></label><button>登录工作台</button><p id="error" role="alert"></p></form><p>无域名部署仅通过 SSH 隧道访问。</p></main><script>document.getElementById('login').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('username').value,password:document.getElementById('password').value})});const d=await r.json();if(r.ok)location.replace('/');else document.getElementById('error').textContent=d.message}catch(e){document.getElementById('error').textContent='连接失败，请检查 SSH 隧道'}finally{b.disabled=false;document.getElementById('password').value=''}};</script></html>"""

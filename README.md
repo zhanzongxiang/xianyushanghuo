@@ -2,6 +2,19 @@
 
 从 Telegram API 读取频道压缩包，校验并整理本地素材；可选择本地模拟上传、夸克 CLI/WSL 上传或夸克网页上传。输出待人工审核，不自动发布闲鱼。
 
+## 下载安装
+
+[下载最新版本](https://github.com/zhanzongxiang/xianyushanghuo/releases/latest) · [全部版本与发布说明](https://github.com/zhanzongxiang/xianyushanghuo/releases)
+
+| 版本 | 系统 | 安装包下载 | 大小 | 发布日期 | 发布说明 |
+| --- | --- | --- | --- | --- | --- |
+| v0.61.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.61.0/XianYuMaterialDesktop-Setup-0.61.0.exe) | 185.6 MiB | 2026-12-05 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.61.0) |
+
+- **安装**：只需下载一个 EXE，双击选择安装目录，完成后从桌面或开始菜单启动。已内置 Electron 和 Python，无需安装开发环境。
+- **首次使用**：可选择全新开始，或导入旧版 `test.local.json`；导入后保留仍在使用的旧素材目录。在设置中配置账号及保存目录。
+- **后续更新**：应用会自动检查 GitHub 新版本，也可在设置的“版本与更新”中检查、下载并重启安装。升级保留配置和个人数据。
+- **更新文件**：Release 中的 `latest.yml` 和 `.blockmap` 供应用更新使用，无需手动下载。更多使用说明见 [v0.61.0 桌面版说明](https://github.com/zhanzongxiang/xianyushanghuo/blob/v0.61.0/desktop/README.md)。
+
 ## 素材工作台
 
 “频道消息”页在 Telegram API 模式下只读取频道主帖中的 ZIP/RAR 消息，不读取评论；

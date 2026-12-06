@@ -47,6 +47,8 @@ def test_desktop_archive_includes_clean_configuration_and_ca_bundle(desktop_pack
                                     'resources/backend/_internal/qrcode/telegram-settings.json',
                                     'resources/backend/_internal/qrcode/account.db',
                                     'resources/backend/_internal/qrcode/Cookies',
+                                    'resources/test.before-v62.0123456789abcdef.local.json',
+                                    'resources/backend/_internal/qrcode/.test.before-v62.fixture.local.json.fixture.tmp',
                                     'resources/backend/_internal/qrcode/runtime.log.1'])
 def test_desktop_archive_rejects_runtime_and_account_files(desktop_package, filename):
     folder, example, archive = desktop_package
@@ -164,6 +166,40 @@ def installer_fixture(desktop_package):
 def test_installer_validates_blank_template_without_runtime_config(desktop_package):
     folder, example = installer_fixture(desktop_package)
     assert validate(folder, example, installer=True)
+
+
+@pytest.mark.parametrize('enabled', [True, 1, 0, '', None])
+def test_installer_requires_explicitly_disabled_cloud_sync(desktop_package, enabled):
+    folder, example = installer_fixture(desktop_package)
+    sample = json.loads(example.read_text(encoding='utf-8'))
+    sample.update(data_server_backend='http', data_server_url='https://47.113.126.29',
+                  data_server_enabled=enabled)
+    example.write_text(json.dumps(sample), encoding='utf-8')
+    (folder / 'resources/test.example.json').write_text(json.dumps(sample), encoding='utf-8')
+    with pytest.raises(ValueError, match='synchronization disabled'):
+        validate(folder, example, installer=True)
+
+
+def test_installer_allows_disabled_https_cloud_template(desktop_package):
+    folder, example = installer_fixture(desktop_package)
+    sample = json.loads(example.read_text(encoding='utf-8'))
+    sample.update(data_server_backend='http', data_server_url='https://47.113.126.29',
+                  data_server_enabled=False, data_server_token='', data_server_db_password='')
+    example.write_text(json.dumps(sample), encoding='utf-8')
+    (folder / 'resources/test.example.json').write_text(json.dumps(sample), encoding='utf-8')
+    assert validate(folder, example, installer=True)
+
+
+@pytest.mark.parametrize('credential', ['data_server_token', 'data_server_db_password'])
+def test_installer_rejects_cloud_or_database_credentials_even_when_sync_is_off(desktop_package, credential):
+    folder, example = installer_fixture(desktop_package)
+    sample = json.loads(example.read_text(encoding='utf-8'))
+    sample.update(data_server_backend='http', data_server_url='https://47.113.126.29')
+    sample[credential] = 'PRIVATE'
+    example.write_text(json.dumps(sample), encoding='utf-8')
+    (folder / 'resources/test.example.json').write_text(json.dumps(sample), encoding='utf-8')
+    with pytest.raises(ValueError, match='account values'):
+        validate(folder, example, installer=True)
 
 
 def test_installer_rejects_local_configuration_even_when_blank(desktop_package):

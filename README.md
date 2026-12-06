@@ -8,6 +8,7 @@
 
 | 版本 | 系统 | 安装包下载 | 大小 | 发布日期 | 发布说明 |
 | --- | --- | --- | --- | --- | --- |
+| v0.62.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.62.0/XianYuMaterialDesktop-Setup-0.62.0.exe) | 185.6 MiB | 2026-12-06 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.62.0) |
 | v0.61.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.61.0/XianYuMaterialDesktop-Setup-0.61.0.exe) | 185.6 MiB | 2026-12-05 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.61.0) |
 
 - **安装**：只需下载一个 EXE，双击选择安装目录，完成后从桌面或开始菜单启动。已内置 Electron 和 Python，无需安装开发环境。
@@ -19,17 +20,18 @@
 
 ## 本地运行与服务器数据
 
-设置页的“在线数据库”支持本机直连 PostgreSQL 或 MySQL，可配置数据库地址、端口、账号、
-TLS、工作空间和同步间隔，并测试连接。
-查看同步状态、待同步数量与冲突，并手动同步。默认关闭，原有本地运行方式继续可用。
+v62 的“云端同步”默认关闭，填写管理员提供的 HTTPS 服务地址和授权码，
+验证成功后开启同步，工作空间由服务端授权自动填写。普通客户无需数据库密码或 SSH 密钥。
+数据库直连仍保留为高级兼容设置。可查看同步状态、待同步数量与冲突，并手动同步。
 启用后，频道、频道消息、扫描游标、下载上传记录、中文名称及预览图片写入远程数据库；
 ZIP/RAR、Telegram 会话、账号凭证、代理与磁盘路径保留本机，下载上传仍使用本机网络。
 本地 JSON 继续作为缓存，持久同步队列在断网和重启后补传；其他设备任务只读。
 两端同时修改同一记录时，设置页选择冲突采用服务器版本或保留本机版本。
-`47.113.126.29` 只提供数据库，无需部署项目或额外数据接口，支持数据库 TLS 或 SSH 隧道连接；
-建库和配置步骤见 [数据库连接说明](deploy/README.md)，旧版 HTTP 数据服务配置继续兼容。
+服务器需要部署 `cloud_gateway.py` 和 HTTPS 代理，复用现有 MySQL；授权码在服务器绑定客户空间，
+记录和图片按空间隔离。部署与发码步骤见 [云端同步说明](deploy/README.md)。
+生产 HTTPS 接口尚未部署验收，预填服务地址不代表服务可用；部署并发放授权码前请在本机使用。
 第一版仅同步业务数据，不提供云端执行队列；术语表和系统配置继续保留本机。
-Electron 桌面版提供独立 Windows 窗口，当前 v61 双击单个 EXE 安装，支持 GitHub 自动更新；
+Electron 桌面版提供独立 Windows 窗口，当前 v62 双击单个 EXE 安装，支持 GitHub 自动更新；
 旧便携版完整解压后运行 `XianYuMaterialDesktop.exe`。
 使用与构建说明见 [桌面版说明](desktop/README.md)，原方案见 [桌面版方案](docs/desktop-packaging-plan.md)。
 分发包使用空凭证配置，首次使用须在设置中配置账号及保存目录；无需另装 Python 或 Node.js。

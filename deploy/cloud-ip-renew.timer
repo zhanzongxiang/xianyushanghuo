@@ -1,0 +1,10 @@
+[Unit]
+Description=Check XianYu short-lived IP certificate renewal twice daily
+
+[Timer]
+OnCalendar=*-*-* 00,12:30:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,125 +1,123 @@
-# 本地运行、服务器仅提供数据库
+# 客户端通过 HTTPS 同步业务数据
 
-程序、界面、Telegram 登录、下载校验和夸克上传都在本机运行。
-`47.113.126.29` 仅需提供 PostgreSQL 或 MySQL 数据库，不部署项目源码、
-Python 服务、工作台页面、Telegram 或浏览器。
+客户电脑默认本地运行，通过“设置 → 云端同步 → 验证授权并开启同步”连接服务器。
+客户填写服务地址和管理员发放的授权码，服务端返回该授权码绑定的工作空间；
+客户无需配置数据库账号、密码或 SSH 密钥。此入口验证成功后才保存并启用同步，
+验证失败保留原配置。更换服务地址须重新填写授权码，避免向新服务发送已有凭证。
 
-本机通过数据库驱动读写，现有 JSON 文件和本地 SQLite 同步队列用于离线缓存。
-启用后自动导入本机已保存频道、已缓存消息及任务记录；断网时继续工作，恢复后补传。
-默认不开启同步，不会自动连接或修改服务器数据库。
-
-## 准备数据库
-
-先确认服务器已有数据库的类型、端口、库名、应用账号及连接方式。
-设置里的 `47.113.126.29:5432`、`xianyu`、`xianyu_app` 是预填值，
-不表示服务器已安装 PostgreSQL 或已创建对应账号。
-
-可使用已有独立数据库。应用账号应仅有该数据库的建表、查询、插入、更新权限，
-不要使用数据库超级用户。第一次启用同步会在目标库创建 `xy_` 前缀的表。
-同一工作空间共享频道和消息；工作空间不是数据库账号之间的权限隔离机制。
-不互相信任的用户应使用独立数据库和账号。
-
-PostgreSQL 管理员可按需创建：
-
-```sql
-CREATE ROLE xianyu_app LOGIN;
--- 在 psql 使用 \password xianyu_app 交互设置密码。
-CREATE DATABASE xianyu OWNER xianyu_app;
+```text
+客户桌面应用 → HTTPS /v1/* → cloud_gateway.py → 服务器 MySQL
 ```
 
-MySQL 管理员可按需创建，替换来源地址和密码：
+服务器新增轻量 Python 数据接口与 HTTPS 反向代理。Telegram 登录、下载、压缩包校验、
+夸克上传及商品操作仍在客户电脑执行。服务器仅保存允许的业务字段及预览图片。
+本轮源码实现及部署模板不代表已完成生产部署，也不代表预填 IP 已有可用 HTTPS 证书。
 
-```sql
-CREATE DATABASE xianyu CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
-CREATE USER 'xianyu_app'@'本机出口IP' IDENTIFIED BY '替换为独立强密码';
-GRANT SELECT, INSERT, UPDATE, CREATE, INDEX, REFERENCES
-  ON xianyu.* TO 'xianyu_app'@'本机出口IP';
+## 服务端部署
+
+准备 Python 3.11+、现有 MySQL、独立域名和对应的受信 HTTPS 证书。
+域名和证书应由服务器管理员配置，客户无需安装自签 CA。
+已有 MySQL 的 `xy_` 表直接复用，无需导出重建；部署前备份数据库。
+
+以下是**宿主机 nginx** 的示例。先将源码复制到 `/opt/xianyu-cloud`，再创建服务账号及虚拟环境：
+
+```sh
+sudo useradd --system --home /opt/xianyu-cloud --shell /usr/sbin/nologin xianyu-cloud
+sudo install -d -o root -g xianyu-cloud -m 750 /etc/xianyu-cloud
+sudo python3 -m venv /opt/xianyu-cloud/venv
+sudo /opt/xianyu-cloud/venv/bin/pip install -r /opt/xianyu-cloud/deploy/requirements-cloud.txt
+sudo install -o root -g xianyu-cloud -m 640 /opt/xianyu-cloud/deploy/gateway.example.json /etc/xianyu-cloud/gateway.json
+sudoedit /etc/xianyu-cloud/gateway.json
 ```
 
-MySQL 的 `max_allowed_packet` 应至少为 32 MiB，以支持最大 12 MiB 的预览图片。
-数据库须允许该账号从实际连接来源登录。使用 SSH 隧道时，连接来源是服务器本机。
+`gateway.json` 只保留在服务器，填写现有应用数据库密码，将 `allowed_hosts` 改为实际
+HTTPS 域名（使用非默认端口时包括端口）。`database` 示例连接本机 MySQL，远程数据库
+必须启用 TLS；严格验证证书时设置 `tls: "verify-full"` 和服务器 CA 路径。
+服务启动时初始化/核对已有 `xy_` 表，服务端数据库账号需要该库的
+SELECT、INSERT、UPDATE、CREATE、INDEX、REFERENCES 权限；不能使用 root。
+`max_allowed_packet` 至少 32 MiB，以支持最大 12 MiB 的预览图片。
 
-## 本机设置
+```sh
+sudo install -m 644 /opt/xianyu-cloud/deploy/cloud-gateway.service /etc/systemd/system/xianyu-cloud.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now xianyu-cloud
+sudo systemctl status xianyu-cloud
+```
 
-安装本机依赖：
+服务默认仅监听 `127.0.0.1:8781`。根据 `cloud-nginx.conf` 调整实际域名和证书，合并到
+现有 nginx 的 `http` 配置，再执行 `nginx -t` 并重载；保留其他站点及 ACME 路由。
+公网仅开放 HTTPS，MySQL 和 8781 保持私有。该代理模板包含请求/连接限制及请求体上限。
+
+如果 nginx 位于容器中，容器的 `127.0.0.1` 无法访问宿主机服务：管理员需显式配置可达的
+宿主机网桥地址，同时调整 service 的 `--host` 和 nginx 的 `proxy_pass`，通过防火墙限制
+只允许代理容器连接 8781。仓库历史 `cloud-ip-renew.*` 与 `cloud-cert-deploy.sh` 是特定主机
+的 IP 证书维护模板，不能直接当作通用部署命令；域名部署使用现有证书续期机制。
+
+## 发放、停用和更换授权码
+
+管理员在服务器交互执行：
+
+```sh
+cd /opt/xianyu-cloud
+sudo venv/bin/python -m xianyu_pipeline.cloud_gateway --config /etc/xianyu-cloud/gateway.json --issue-workspace customer_001 --label 客户一
+```
+
+命令只在当前终端输出一次随机授权码。通过既有安全渠道交付给对应客户；不要放入
+仓库、安装模板、日志或命令行参数。服务端仅记录 SHA256 摘要、工作空间、标签和启用状态。
+不同客户使用不同空间；同一客户的多台电脑可分别发码并绑定同一空间。
+已有客户数据位于 `default` 时，给原客户发放绑定 `default` 的码即可读取原数据；
+不要把该空间发给其他客户。
+
+授权文件更新复用独占文件锁和临时文件替换，保留私有权限。服务每次请求重新验证授权，
+可按文件内的摘要即时停用，无需重启：
+
+```sh
+sudo venv/bin/python -m xianyu_pipeline.cloud_gateway --config /etc/xianyu-cloud/gateway.json --revoke-grant 授权文件内的64位摘要
+```
+
+更换授权码时发放绑定**原空间**的新码，再停用旧码。客户端通过验证按钮重新授权，
+保留原服务与空间的设备 ID、游标、待同步操作和冲突；新版本会迁移旧 HTTP 队列。
+授权码是持有即可访问的凭证，当前不包含账号密码登录、自助注册、找回、到期计费或后台管理页面。
+
+## 客户端和离线使用
+
+安装或升级后先在本机使用，需要多端记录时填写服务地址、授权码并点击验证。
+工作空间由服务端授权自动填写，前端只读。客户端请求头和请求体中的空间只是约束检查，
+服务端始终按授权码绑定的空间读写；记录、图片和变更游标均隔离。
+授权失败、网络中断时本机继续工作，持久队列恢复连接后补传。关闭同步保留本地素材、账号和队列。
+
+首次连接新的服务/空间会导入本机已有频道、消息和任务；先核对连接目标。
+两台电脑同时修改同一记录时，在设置中比较并选择保留本机或服务器版本。
+其他设备任务只读，不会触发本机下载、上传或打开其他电脑路径。
+数据库身份改变时停止同步，避免使用旧游标；不能把生产数据库直接替换为空库后继续运行。
+
+v62 安装配置迁移仅处理项目旧默认 PostgreSQL 地址与本机 MySQL 隧道配置：
+先备份原 JSON 到当前用户专属的 `test.before-v62.*.local.json`，再切换到关闭的 HTTP 同步，
+清除活动配置中的数据库密码。素材路径、任务记录、会话路径及其他配置保留。
+自定义数据库和显式 `--config` 不自动迁移；历史备份仅保存在该电脑，不能用于分发。
+数据库直连、SSH 隧道的历史维护步骤见 [直连兼容说明](direct-database.md)，
+旧单令牌 HTTP 服务见 [旧版数据服务](legacy-data-service.md)。
+
+## 接口与验证
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /v1/health` | 必须持有效 Bearer 授权码，返回协议、数据库身份及绑定空间；不写入业务记录 |
+| `POST /v1/sync` | 校验空间与业务字段，复用原同步协议、事务、冲突和幂等操作 |
+| `PUT /v1/assets/<sha256>` | 核对图片格式、大小和摘要，写入授权空间 |
+| `GET /v1/assets/<sha256>` | 仅可读取授权空间图片，不存在时返回 404 |
+| 本机 `POST /api/data-connect` | 验证授权后保存空间并开启同步，失败保留原配置 |
+| 本机 `POST /api/data-check` | 只检查已保存连接，不主动同步 |
+
+服务拒绝未允许的 Host、浏览器 Origin 和跨站请求，不启用浏览器 CORS。
+反向代理必须透传 Authorization、Host、Origin、Sec-Fetch-Site，且不缓存业务数据。
+客户端校验 HTTPS 证书、不跟随重定向，不把服务器错误原文或授权码返回给前端。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest tests/test_cloud_gateway.py tests/test_server_sync.py tests/test_database_storage.py -q
+.\.venv\Scripts\python.exe tests/check_cloud_sync_ui.py --browser "C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
 
-进入工作台“设置 → 在线数据库”：
-
-| 设置 | 内容 |
-|---|---|
-| 存储方式 | PostgreSQL 或 MySQL，与服务器一致 |
-| 数据库地址 | `47.113.126.29`，或 SSH 隧道的 `127.0.0.1` |
-| 数据库端口 | 实际端口；常用 PostgreSQL `5432`、MySQL `3306` |
-| 数据库名、用户、密码 | 服务器实际创建的应用账号 |
-| 连接加密 | 直接远程连接选择 TLS；验证证书时填写本机 CA 路径 |
-| 工作空间 | 默认 `default`，共享同一份数据的电脑填写相同值 |
-| 同步间隔 | 默认 10 秒，范围 5 至 300 秒 |
-
-先保持同步关闭，填写并保存配置，点击“测试连接”。该按钮只连接并执行 `SELECT 1`，
-不会创建业务表或导入数据；它不验证所有建表及读写权限。
-测试成功后启用同步并保存，状态会显示连接情况、待同步数量、冲突和最近成功时间。
-密码保存后显示掩码，读取配置接口不返回密码。密码不跟随业务数据同步或进入发布包。
-
-没有数据库 TLS 时，使用已有 SSH 访问建立隧道。PostgreSQL 示例：
-
-```powershell
-ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 你的SSH账号@47.113.126.29
-```
-
-此时设置地址 `127.0.0.1`、端口 `15432`、连接加密“本机 SSH 隧道”。
-MySQL 可将本地端口改为 `13306`、目标端口改为 `3306`。
-隧道关闭后本机继续离线工作，重连后自动同步。远程裸 TCP 不允许关闭 TLS；
-不需要额外开放 HTTP 数据服务端口。
-
-已为此电脑配置受限 SSH 密钥时，`start_ui.cmd` 会调用 `start_database_tunnel.ps1`
-启动隧道，并在网络中断后自动重连。启动器读取当前 Windows 用户目录下的
-`%LOCALAPPDATA%\XianYuMaterialPipeline\database-tunnel.json`；
-该文件和私钥不会进入发布包。未配置此电脑密钥的其他电脑仍需单独配置 SSH 访问。
-关闭在线同步后，后台隧道会自动退出。
-本次服务器恢复记录见 [MySQL 恢复记录](server-mysql-status.md)。
-
-## 入库内容
-
-| 数据表 | 内容 |
-|---|---|
-| `xy_records` | 频道、消息 ID、文件名和大小、正文、游标、任务状态、中文名称、分享链接 |
-| `xy_assets` | 按工作空间和 SHA256 去重的头像、封面与预览图片二进制 |
-| `xy_changes` | 按工作空间递增的变更记录，用于增量同步 |
-| `xy_operations` | 已处理操作，用于断网重试时避免重复写入 |
-| `xy_workspaces` | 工作空间变更序号及并发写入锁 |
-| `xy_meta` | 数据库身份及结构版本 |
-
-ZIP/RAR 文件、Telegram 会话、API 凭证、代理、夸克 Cookie、本机绝对路径、
-系统设置和自定义术语表留在本机。下载上传使用本机网络。
-任务按设备区分，其他设备任务只读，不会在本机自动重试、上传或打开磁盘路径。
-应用账号需要定期备份数据库；图片包含在数据库备份中，无额外资源目录。
-
-本地 `.server-sync/outbox.sqlite3` 保存设备 ID、游标、待同步记录和冲突；
-不要将该目录复制到另一台电脑作为运行目录。频道消息在本机每频道缓存最近 1000 条，
-数据库保留已同步历史记录，本版不提供完整历史数据库分页查询。
-同时编辑同一记录时，在设置页对比双方内容并选择采用服务器或本机版本。
-
-切换到新的数据库或工作空间时，会将本机缓存导入目标；先核对目标是否正确。
-重建数据库会改变数据库身份，本机会停止同步，避免继续使用旧版本号和游标。
-密码轮换不会重置已有数据库的同步进度。
-
-## 验证
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests/test_database_storage.py tests/test_server_sync.py -q
-.\.venv\Scripts\python.exe tests/check_channel_picker_ui.py
-```
-
-默认验证使用隔离的本地 SQLite 模拟远程存储，覆盖幂等、事务回滚、冲突、
-并发写入、分页、图片、断网重启和敏感字段过滤，不连接真实账号或远程数据库。
-可在独立测试库设置 `XIANYU_TEST_DATABASE_URL`，运行
-`tests/test_database_storage.py::test_real_database_contract` 验证 PostgreSQL/MySQL；
-该用例会创建 `xy_` 表并清理自己的临时工作空间，不应指向生产库。
-
-之前已使用 HTTP 数据服务的配置继续兼容，维护文档见
-[旧版数据服务](legacy-data-service.md)。新配置默认使用数据库直连。
-Electron 桌面版方案另见 [暂存方案](../docs/desktop-packaging-plan.md)，尚未实施。
+离线测试使用独立 SQLite 模拟 SQL 存储及真实本地 HTTP，覆盖授权、撤销、跨客户读写和图片隔离、
+两设备同步、离线补传和换码。生产 MySQL、HTTPS 证书、代理限流、开机恢复及真实客户电脑仍需部署后验收。
+`XIANYU_TEST_DATABASE_URL` 只允许指向独立测试库；真实数据库测试会建表及清理临时工作空间。

@@ -38,7 +38,7 @@ async function main() {
     console.log('Update window opened');
     await updates.locator('#check:enabled').waitFor();
     const current = await updates.evaluate(() => window.desktopUpdates.status());
-    assert.equal(current.version, '0.61.0');
+    assert.equal(current.version, require('./package.json').version);
     if (process.argv.includes('--check-feed')) {
       await updates.locator('#check').click();
       await updates.waitForFunction(() => ['current', 'error'].includes(document.getElementById('status').textContent.includes('最新') ? 'current' : document.getElementById('error').textContent ? 'error' : 'checking'), null, { timeout: 60000 });

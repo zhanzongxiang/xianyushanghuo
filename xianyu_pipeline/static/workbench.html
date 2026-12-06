@@ -277,7 +277,7 @@
             <section id="settings-section" class="settings-section" hidden>
         <div id="desktop-settings" class="inline-actions" hidden><button id="desktop-updates" type="button"><i data-lucide="refresh-cw"></i>版本与更新</button></div>
         <nav id="settings-section-nav" class="settings-nav" aria-label="设置分区导航">
-          <button type="button" class="settings-nav-btn active" data-settings-target="settings-sec-db">在线数据库</button>
+          <button type="button" class="settings-nav-btn active" data-settings-target="settings-sec-db">云端同步</button>
           <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-source">来源与获取</button>
           <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-download">浏览器与下载</button>
           <button type="button" class="settings-nav-btn" data-settings-target="settings-sec-upload">上传与存储</button>
@@ -286,11 +286,17 @@
         </nav>
         <form id="config-form" novalidate autocomplete="off">
           <fieldset id="config-fields" disabled>
-            <section id="settings-sec-db" class="form-section"><h2>在线数据库</h2><p class="form-section-desc">配置多端数据同步、数据库连接加密与冲突处理方式。</p><div class="form-grid">
-              <label class="toggle-field"><span>启用数据同步</span><input id="data_server_enabled" type="checkbox" role="switch"></label>
-              <label>存储方式<select id="data_server_backend"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option><option value="http">原有数据服务</option></select></label>
-              <div id="data-db-fields" class="wide form-grid">
-                <label>数据库地址<input id="data_server_db_host" type="text" value="47.113.126.29" autocomplete="off" spellcheck="false"></label>
+            <section id="settings-sec-db" class="form-section"><h2>云端同步</h2><p class="form-section-desc">默认在本机使用。填写管理员发放的授权码，验证成功后开启云端同步；下载和上传仍由本机执行。</p><div class="form-grid">
+              <details id="data-sync-advanced" class="wide"><summary>高级兼容设置</summary><label>同步方式<select id="data_server_backend"><option value="http">云端服务（推荐）</option><optgroup label="高级兼容选项"><option value="mysql">MySQL（高级兼容）</option><option value="postgresql">PostgreSQL（高级兼容）</option></optgroup></select></label></details>
+              <label id="data-sync-toggle" class="toggle-field" hidden><span>启用数据库同步</span><input id="data_server_enabled" type="checkbox" role="switch"></label>
+              <div id="data-http-fields" class="wide form-grid">
+                <label>服务地址<input id="data_server_url" type="url" placeholder="https://sync.example.com" aria-describedby="data-cloud-hint" autocomplete="off" spellcheck="false"></label>
+                <label>授权码<input id="data_server_token" type="password" aria-describedby="data-cloud-hint" autocomplete="new-password" spellcheck="false"></label>
+                <span id="data-cloud-hint" class="wide field-hint">授权码由管理员发放，留空保留已保存的授权码。远程服务须使用 HTTPS；本机服务可使用 HTTP。</span>
+                <div class="wide inline-actions sync-actions"><button id="data-cloud-connect" type="button"><i data-lucide="log-in"></i>验证授权并开启同步</button><button id="data-cloud-disconnect" type="button" hidden><i data-lucide="cloud-off"></i>关闭云端同步</button></div>
+              </div>
+              <div id="data-db-fields" class="wide form-grid" hidden>
+                <label>数据库地址<input id="data_server_db_host" type="text" placeholder="数据库 IP 或主机名" autocomplete="off" spellcheck="false"></label>
                 <label>数据库端口<input id="data_server_db_port" type="number" min="1" max="65535" step="1" value="5432"></label>
                 <label>数据库名<input id="data_server_db_name" type="text" value="xianyu" autocomplete="off" spellcheck="false"></label>
                 <label>数据库用户<input id="data_server_db_user" type="text" value="xianyu_app" autocomplete="off" spellcheck="false"></label>
@@ -298,16 +304,12 @@
                 <label>连接加密<select id="data_server_db_tls"><option value="require">TLS 加密</option><option value="verify-full">TLS 加密并验证证书</option><option value="disable">本机 SSH 隧道</option></select></label>
                 <label class="wide">CA 证书路径（可选）<input id="data_server_db_ca" type="text" autocomplete="off" spellcheck="false"></label>
               </div>
-              <label>工作空间<input id="data_server_workspace" type="text" value="default" maxlength="64" autocomplete="off" spellcheck="false"></label>
-              <div id="data-http-fields" class="wide form-grid" hidden>
-                <label>数据服务地址<input id="data_server_url" type="url" placeholder="http://127.0.0.1:8780" autocomplete="off" spellcheck="false"></label>
-                <label>访问令牌<input id="data_server_token" type="password" autocomplete="new-password" spellcheck="false"></label>
-              </div>
+              <label><span id="data-workspace-label">工作空间（授权后自动填写）</span><input id="data_server_workspace" type="text" value="default" maxlength="64" autocomplete="off" spellcheck="false" readonly></label>
               <label>同步间隔（秒）<input id="data_server_interval_seconds" type="number" min="5" max="300" step="1" value="10"></label>
-              <output id="data-sync-status" class="wide field-hint" role="status">未启用</output>
+              <output id="data-sync-status" class="wide field-hint" role="status">正在读取同步状态</output>
               <output id="data-db-check-result" class="wide field-hint" role="status" hidden></output>
               <details id="data-sync-conflicts" class="wide sync-conflicts" hidden><summary>冲突记录对比（最多展示 20 条）</summary><div id="data-sync-conflict-list"></div></details>
-              <div class="wide inline-actions sync-actions"><button id="data-db-check" type="button"><i data-lucide="plug-zap"></i>测试连接</button><button id="data-sync-now" type="button"><i data-lucide="refresh-cw"></i>立即同步</button><button id="data-sync-server" type="button" hidden><i data-lucide="cloud-download"></i>冲突采用服务器版本</button><button id="data-sync-local" type="button" hidden><i data-lucide="upload"></i>冲突保留本机版本</button></div>
+              <div class="wide inline-actions sync-actions"><button id="data-db-check" type="button"><i data-lucide="plug-zap"></i><span id="data-check-label">测试云端连接</span></button><button id="data-sync-now" type="button"><i data-lucide="refresh-cw"></i>立即同步</button><button id="data-sync-server" type="button" hidden><i data-lucide="cloud-download"></i>冲突采用服务器版本</button><button id="data-sync-local" type="button" hidden><i data-lucide="upload"></i>冲突保留本机版本</button></div>
             </div></section>
             <section id="settings-sec-source" class="form-section"><h2>来源与获取</h2><p class="form-section-desc">设置默认采集频道、单轮拉取条数及 Telegram API 与代理通道。</p><div class="form-grid">
               <label>来源频道<select id="source_channel_url"><option value="">不选择频道</option></select></label>

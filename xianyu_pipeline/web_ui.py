@@ -40,6 +40,7 @@ from .channel_catalog import ChannelCatalog
 from .channel_sources import ChannelDirectory, normalize_public_channel
 from .telegram_sources import source_scope, split_scope
 from .server_sync import ServerSync
+from .data_protocol import validate_endpoint
 from .local_settings import remember_telegram_settings, restore_telegram_settings
 from .workbench import TransferStore, channel_key, image_type, image_version, is_library_item
 from .admin_auth import AuthHandlerMixin, AdminAuth, LOGOUT_HTML
@@ -953,6 +954,12 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             validate_topic_selection(channels.get(next_source), next_topic)
                         if arguments.get("data_server_url") and "data_server_backend" not in arguments:
                             payload["data_server_backend"] = "http"
+                        if "data_server_url" in payload:
+                            payload["data_server_url"] = validate_endpoint(payload["data_server_url"])
+                        if (payload.get("data_server_url", existing.data_server_url) != existing.data_server_url
+                                and existing.data_server_token and not payload.get("data_server_token")
+                                and payload.get("data_server_backend", existing.data_server_backend) == "http"):
+                            raise ValueError("更换云端服务地址时请重新填写授权码")
                         if arguments.get("telegram_access_mode", "api") != "api" or arguments.get("telegram_run_mode", "once") != "once":
                             raise ValueError("仅支持 Telegram API 抓取一次")
                         validate_source_settings({**config_payload(existing), **payload}, existing,
@@ -988,10 +995,88 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 if saved_config.data_server_enabled:
                     server_sync.start()
                 self.json_response({"message": "配置已保存"})
+            elif path == "/api/data-connect":
+                import httpx
+                from .server_sync import HTTPDataClient
+                try:
+                    if set(arguments) - {"url", "token"}:
+                        raise ValueError("云端授权参数无效")
+                    with state.control_lock:
+                        if state.running or telegram_login.active:
+                            self.json_response({"message": "请等待任务或 Telegram 登录结束后连接云端"}, 409)
+                            return
+                        before = config_path.read_bytes()
+                        existing = PipelineConfig.from_json(config_path)
+                        endpoint = validate_endpoint(arguments.get("url", existing.data_server_url))
+                        token = arguments.get("token") or existing.data_server_token
+                        if endpoint != existing.data_server_url and not arguments.get("token"):
+                            raise ValueError("更换云端服务地址时请重新填写授权码")
+                        candidate = replace(existing, data_server_backend="http", data_server_enabled=False,
+                                            data_server_url=endpoint, data_server_token=token)
+                        if not candidate.data_server_url or not candidate.data_server_token:
+                            raise ValueError("请填写云端服务地址和授权码")
+                    client = HTTPDataClient(candidate, discover_workspace=True)
+                    try:
+                        health = client.health()
+                    finally:
+                        client.close()
+                    workspace = health.get("workspace")
+                    if not isinstance(workspace, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", workspace):
+                        raise ValueError("此服务未提供授权空间，请联系管理员升级云端接口")
+                    with state.control_lock:
+                        if (state.running or telegram_login.active or config_path.read_bytes() != before
+                                or (desktop is not None and desktop.closing.is_set())):
+                            self.json_response({"message": "本机状态或配置已变化，请重新连接云端"}, 409)
+                            return
+                        saved_config = replace(candidate, data_server_enabled=True, data_server_workspace=workspace)
+                        write_config(config_path, {
+                            "data_server_backend": "http", "data_server_enabled": True,
+                            "data_server_url": saved_config.data_server_url,
+                            "data_server_token": saved_config.data_server_token,
+                            "data_server_workspace": workspace,
+                        })
+                        transfers.use_config(saved_config)
+                except httpx.HTTPStatusError as exc:
+                    message = {401: "授权码无效或已停用，请向管理员获取授权码",
+                               403: "云端拒绝了此授权请求，请联系管理员"}.get(
+                                   exc.response.status_code, "云端服务暂时不可用，请稍后重试")
+                    self.json_response({"message": message}, 400)
+                    return
+                except httpx.TransportError:
+                    self.json_response({"message": "云端连接失败，请检查网络、服务地址及 HTTPS 证书"}, 400)
+                    return
+                except (ValueError, OSError, TypeError):
+                    self.json_response({"message": "云端授权未完成，请检查服务地址、授权码及本地配置"}, 400)
+                    return
+                server_sync.configure(saved_config)
+                server_sync.start()
+                self.json_response({"message": "授权成功，已开启云端同步", "workspace": workspace})
             elif path == "/api/data-check":
                 config = PipelineConfig.from_json(config_path)
-                if arguments or config.data_server_backend == "http":
-                    self.json_response({"message": "请先保存 PostgreSQL 或 MySQL 数据库配置"}, 400)
+                if arguments:
+                    self.json_response({"message": "连接检查参数无效"}, 400)
+                    return
+                if config.data_server_backend == "http":
+                    if not config.data_server_url or not config.data_server_token:
+                        self.json_response({"message": "请先保存云端服务地址和授权码"}, 400)
+                        return
+                    from .server_sync import HTTPDataClient
+                    import httpx
+                    client = HTTPDataClient(config)
+                    try:
+                        client.health()
+                    except httpx.HTTPStatusError as exc:
+                        message = ({401: "授权码无效或已停用，请向管理员获取授权码",
+                                    403: "此授权码无权访问所选工作空间，请核对授权空间"}
+                                   .get(exc.response.status_code, "云端服务暂时不可用，请稍后重试"))
+                        self.json_response({"message": message}, 400)
+                        return
+                    except (httpx.TransportError, ValueError):
+                        self.json_response({"message": "云端连接失败，请检查网络、服务地址及 HTTPS 证书"}, 400)
+                        return
+                    finally:
+                        client.close()
+                    self.json_response({"message": "云端连接成功，授权空间已验证"})
                     return
                 if not config.data_server_db_password:
                     self.json_response({"message": "请先保存数据库密码"}, 400)

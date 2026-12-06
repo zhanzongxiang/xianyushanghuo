@@ -206,7 +206,7 @@ def test_database_identity_change_stops_sync_instead_of_reusing_cursor(tmp_path,
 ])
 def test_database_configuration_validation(fields):
     with pytest.raises(ValueError):
-        PipelineConfig(**fields)
+        PipelineConfig(**{"data_server_backend": "postgresql", **fields})
 
 
 def test_database_settings_save_password_privately_and_validate_before_writing(app, monkeypatch):
@@ -227,7 +227,7 @@ def test_database_settings_save_password_privately_and_validate_before_writing(a
 
 def test_database_connection_test_checks_saved_settings_without_creating_tables(app, monkeypatch, tmp_path):
     assert app.post("/api/data-check")[0] == 400
-    assert app.post("/api/config", {"data_server_db_password": PASSWORD})[0] == 200
+    assert app.post("/api/config", {"data_server_backend": "postgresql", "data_server_db_password": PASSWORD})[0] == 200
     engine = create_engine("sqlite:///" + (tmp_path / "connection-check.sqlite3").as_posix())
     monkeypatch.setattr(database_storage, "database_engine", lambda config: engine)
     assert app.post("/api/data-check") == (200, {"message": "数据库连接成功"})

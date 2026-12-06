@@ -1,4 +1,4 @@
-"""Direct database storage; all application logic executes on the local computer."""
+"""SQL metadata storage shared by the HTTPS gateway and legacy direct clients."""
 from __future__ import annotations
 
 import hashlib

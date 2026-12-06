@@ -43,7 +43,8 @@
 - 界面检查使用 `tests/check_workbench_ui.py`、`tests/check_channel_ui.py`、`tests/check_channel_picker_ui.py`；先配置可用浏览器路径。
 - `tests/check_live_scan.py` 会访问真实历史网页登录态，不是离线 API 测试。真实下载/上传需要任务授权和可用账号环境。
 - 便携包采用 PyInstaller `onedir`，保留完整目录、静态资源、授权声明和 cryptg；不能携带真实配置或浏览器登录态。
-- 便携构建 `build_portable.ps1 -Name <名称>` 可指定新版本，默认 v56；桌面构建 `build_desktop.ps1` 使用 v61 后台生成 NSIS 单 EXE 安装包及更新元数据，均拒绝覆盖同名产物。
+- 便携构建 `build_portable.ps1 -Name <名称>` 可指定新版本，默认 v56；桌面构建 `build_desktop.ps1` 使用 v62 后台生成 NSIS 单 EXE 安装包及更新元数据，均拒绝覆盖同名产物。
+- 客户云同步使用 HTTPS 数据接口，授权码在服务器绑定工作空间；所有记录与图片请求都校验授权。客户端默认离线，授权验证成功后开启；不向客户分发数据库密码或 SSH 密钥。数据库直连只保留为高级兼容入口。
 - 安装版配置位于 `%LOCALAPPDATA%/XianYuMaterialDesktop`，更新不得覆盖；首次启动可显式导入旧版 JSON，并保留原数据路径和固定账号目录。自动更新仅空闲、无未保存表单时安装，必须先用私有管道原子预留退出并等待后台保存结束。
 - 交付说明写清改动、实际执行的验证及未验证事项；没有运行测试时不能宣称通过。
 - 功能、接口、状态或依赖发生变化时同步更新 `PROJECT_DEVELOPMENT.md` 及相关使用文档。

@@ -1,0 +1,7 @@
+[Unit]
+Description=Renew XianYu cloud IP certificate and reload proxy
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gemini-mcp-certbot/bin/certbot renew --cert-name xianyu-cloud-ip --quiet --deploy-hook /usr/local/sbin/xianyu-cloud-cert-deploy

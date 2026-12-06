@@ -53,6 +53,7 @@ def _contains_state(relative: Path) -> bool:
         )) or '-tdlib-' in part for part in parts)
         or name in _STATE_FILES or name.endswith(_STATE_SUFFIXES)
         or bool(re.search(r'\.log\.\d+$', name))
+        or name.lstrip('.').startswith('test.before-v62.')
         or (name.endswith('.local.json') and parts != ('test.local.json',))
         or (name.endswith('.pem') and parts != (
             'resources', 'backend', '_internal', 'certifi', 'cacert.pem',
@@ -96,7 +97,9 @@ def validate(folder: Path, example: Path, *, installer: bool = False) -> list[Pa
     sample = json.loads(example.read_text(encoding='utf-8'))
     if not isinstance(sample, dict):
         raise ValueError('Sample configuration must be a JSON object')
-    secrets = ('telegram_api_id', 'telegram_api_hash', 'quark_cookie', 'data_server_enabled',
+    if sample.get('data_server_enabled') is not False:
+        raise ValueError('Sample configuration must have cloud synchronization disabled')
+    secrets = ('telegram_api_id', 'telegram_api_hash', 'quark_cookie',
                'data_server_db_password', 'data_server_token', 'browser_executable_path')
     if any(sample.get(key) for key in secrets):
         raise ValueError('Sample configuration contains account values')

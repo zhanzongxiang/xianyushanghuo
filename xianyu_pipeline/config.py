@@ -33,7 +33,7 @@ class PipelineConfig:
     data_server_db_tls: str = "require"
     data_server_db_ca: str = ""
     data_server_url: str = ""
-    data_server_token: str = ""
+    data_server_token: str = field(default="", repr=False)
     data_server_workspace: str = "default"
     data_server_interval_seconds: int = 10
     cloud_folder: str = ""
@@ -151,9 +151,10 @@ class PipelineConfig:
         if type(self.data_server_enabled) is not bool:
             raise ValueError("data_server_enabled 必须为布尔值")
         if self.data_server_backend == "auto":
-            self.data_server_backend = "http" if self.data_server_url else "postgresql"
+            # Old configurations with database credentials retain direct database access.
+            self.data_server_backend = "postgresql" if self.data_server_db_password and not self.data_server_url else "http"
         if self.data_server_backend not in {"postgresql", "mysql", "http"}:
-            raise ValueError("数据库类型须为 PostgreSQL 或 MySQL")
+            raise ValueError("同步方式须为云端服务、PostgreSQL 或 MySQL")
         if (not isinstance(self.data_server_db_host, str) or
                 not re.fullmatch(r"[a-zA-Z0-9_.:\-]{1,253}", self.data_server_db_host)):
             raise ValueError("数据库主机无效，请填写 IP 或主机名")
@@ -170,9 +171,9 @@ class PipelineConfig:
             raise ValueError("数据库 CA 证书路径无效")
         self.data_server_url = validate_endpoint(self.data_server_url)
         if (not isinstance(self.data_server_token, str) or
-                (self.data_server_token and (len(self.data_server_token) < 32
-                 or not self.data_server_token.isascii() or any(char.isspace() for char in self.data_server_token)))):
-            raise ValueError("数据服务令牌须为至少 32 位、不含空白的 ASCII 字符")
+                (self.data_server_token and (not 32 <= len(self.data_server_token) <= 256
+                 or any(not 33 <= ord(char) <= 126 for char in self.data_server_token)))):
+            raise ValueError("授权码须为 32 至 256 位可见 ASCII 字符")
         if not isinstance(self.data_server_workspace, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.data_server_workspace):
             raise ValueError("工作空间须为 1 至 64 位字母、数字、下划线或连字符")
         if type(self.data_server_interval_seconds) is not int or not 5 <= self.data_server_interval_seconds <= 300:

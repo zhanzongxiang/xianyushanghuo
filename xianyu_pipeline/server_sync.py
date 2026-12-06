@@ -23,16 +23,25 @@ from .telegram_sources import split_scope
 
 
 class HTTPDataClient:
-    """Compatibility transport for previously configured data services."""
-    def __init__(self, config):
-        self.client = httpx.Client(base_url=config.data_server_url, headers={
-            "Authorization": "Bearer " + config.data_server_token,
-        }, timeout=httpx.Timeout(10, connect=5), follow_redirects=False, trust_env=False)
+    """Authenticated cloud transport, compatible with the legacy data service."""
+    def __init__(self, config, *, discover_workspace=False):
+        headers = {"Authorization": "Bearer " + config.data_server_token}
+        if not discover_workspace:
+            headers["X-Xianyu-Workspace"] = config.data_server_workspace
+        self.client = httpx.Client(base_url=config.data_server_url, headers=headers,
+                                  timeout=httpx.Timeout(30, connect=5, write=60),
+                                  follow_redirects=False, trust_env=False)
+        self.workspace = "" if discover_workspace else config.data_server_workspace
 
     def health(self):
         response = self.client.get("/v1/health")
         response.raise_for_status()
-        return response.json()
+        value = response.json()
+        if (not isinstance(value, dict) or value.get("protocol") != PROTOCOL_VERSION
+                or not isinstance(value.get("server_id"), str) or not value["server_id"]
+                or (self.workspace and "workspace" in value and value["workspace"] != self.workspace)):
+            raise ValueError("云端服务身份或授权空间不匹配")
+        return value
 
     def exchange(self, payload):
         response = self.client.post("/v1/sync", json=payload)
@@ -58,7 +67,7 @@ class HTTPDataClient:
 
 
 class SyncJournal:
-    def __init__(self, root: Path, target: str):
+    def __init__(self, root: Path, target: str, *, legacy_target: str = ""):
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / "outbox.sqlite3"
         self.target = hashlib.sha256(target.encode()).hexdigest()
@@ -73,6 +82,20 @@ class SyncJournal:
                 CREATE TABLE IF NOT EXISTS assets (
                     target TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(target,digest));
             """)
+            if legacy_target:
+                legacy = hashlib.sha256(legacy_target.encode()).hexdigest()
+                # Authorization rotation must keep the workspace's cursor and offline operations.
+                # Adopt the old credential-bound journal only when this destination is new.
+                present = db.execute("SELECT 1 FROM meta WHERE key LIKE ? LIMIT 1",
+                                     (self.target + ":%",)).fetchone()
+                present = present or db.execute("SELECT 1 FROM entries WHERE target=? LIMIT 1",
+                                                 (self.target,)).fetchone()
+                if not present:
+                    for table in ("entries", "assets"):
+                        db.execute(f"UPDATE {table} SET target=? WHERE target=?", (self.target, legacy))
+                    for row in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (legacy + ":%",)).fetchall():
+                        db.execute("INSERT INTO meta VALUES(?,?)", (self.target + row[0][len(legacy):], row[1]))
+                        db.execute("DELETE FROM meta WHERE key=?", (row[0],))
             db.execute("INSERT OR IGNORE INTO meta VALUES('device_id',?)", (uuid4().hex,))
             self.device_id = db.execute("SELECT value FROM meta WHERE key='device_id'").fetchone()[0]
             db.execute("""UPDATE entries SET local_value='null' WHERE target=? AND kind='tasks'
@@ -233,10 +256,9 @@ class ServerSync:
                 if self.drafts:
                     self.drafts.remote_drafts = []
             if config.data_server_enabled:
-                # Preserve existing HTTP journals; database password rotation keeps its cursor.
-                target = (encoded([config.data_server_url, config.data_server_workspace, config.data_server_token])
-                          if config.data_server_backend == "http" else self.target(config))
-                self.journal = SyncJournal(self.root, target)
+                legacy = (encoded([config.data_server_url, config.data_server_workspace, config.data_server_token])
+                          if config.data_server_backend == "http" else "")
+                self.journal = SyncJournal(self.root, self.target(config), legacy_target=legacy)
                 self.status.update(stage="waiting", error="", last_sync="", conflict_rows=[], **self.journal.counts())
             else:
                 self.journal = None
@@ -534,7 +556,9 @@ class ServerSync:
             except Exception as exc:
                 # Do not echo HTTP URLs, authorization headers or user configuration.
                 if isinstance(exc, httpx.HTTPStatusError):
-                    message = f"数据服务返回 HTTP {exc.response.status_code}"
+                    message = {401: "云端授权码无效或已停用，请向管理员获取授权码",
+                               403: "云端授权码与工作空间不匹配，请核对授权空间"}.get(
+                                   exc.response.status_code, f"数据服务返回 HTTP {exc.response.status_code}")
                 elif isinstance(exc, httpx.TransportError):
                     message = "无法连接数据服务，变更已保留，稍后自动重试"
                 elif isinstance(exc, SQLAlchemyError):

@@ -1,0 +1,14 @@
+{
+  "allowed_hosts": ["sync.example.com"],
+  "database": {
+    "backend": "mysql",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "name": "xianyu",
+    "user": "xianyu_app",
+    "password": "",
+    "tls": "disable",
+    "ca": ""
+  },
+  "grants": {}
+}

@@ -46,3 +46,4 @@ server_data/
 *.sqlite3-wal
 *.sqlite3-shm
 deploy/*.env
+deploy/gateway.json

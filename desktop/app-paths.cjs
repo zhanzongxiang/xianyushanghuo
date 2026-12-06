@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { TextDecoder } = require('node:util');
+const { execFileSync } = require('node:child_process');
 
 const PATH_FIELDS = [
   'inbox_dir', 'work_dir', 'output_dir', 'telegram_session',
@@ -104,7 +105,7 @@ function validateObject(value) {
   return value;
 }
 
-function readConfig(filename) {
+function readSnapshot(filename) {
   const before = configInfo(filename);
   const fd = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
   try {
@@ -120,9 +121,11 @@ function readConfig(filename) {
     try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(contents)); } catch {
       throw new Error('Configuration must contain valid UTF-8 JSON');
     }
-    return validateObject(value);
+    return { value: validateObject(value), contents };
   } finally { fs.closeSync(fd); }
 }
+
+function readConfig(filename) { return readSnapshot(filename).value; }
 
 function cleanExample(value) {
   for (const field of ['telegram_api_hash', 'quark_cookie', 'data_server_db_password',
@@ -133,11 +136,30 @@ function cleanExample(value) {
   }
   if ((Object.hasOwn(value, 'telegram_api_id') && value.telegram_api_id !== 0)
     || (Object.hasOwn(value, 'data_server_enabled') && value.data_server_enabled !== false)) {
-    throw new Error('Example configuration must have empty credentials and database disabled');
+    throw new Error('Example configuration must have empty credentials and cloud synchronization disabled');
   }
 }
 
-function createExclusive(target, contents) {
+function restrictFile(filename) {
+  if (process.platform !== 'win32') return;
+  // Node's mode bits do not remove inherited Windows ACLs. Restrict before writing secrets.
+  const script = "$ErrorActionPreference = 'Stop'; $filename = $env:XIANYU_PRIVATE_CONFIG_PATH; "
+    + '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; '
+    + '$acl = [System.Security.AccessControl.FileSecurity]::new(); '
+    + '$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false); '
+    + '$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, "FullControl", "Allow"); '
+    + '$acl.AddAccessRule($rule); [System.IO.File]::SetAccessControl($filename, $acl);';
+  try {
+    execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { env: { ...process.env, XIANYU_PRIVATE_CONFIG_PATH: filename }, windowsHide: true,
+        timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch {
+    throw new Error('Unable to restrict configuration file access to the current user');
+  }
+}
+
+function writeTemporary(target, contents, restricted = false) {
   if (Buffer.byteLength(contents, 'utf8') > MAX_CONFIG_BYTES) throw new Error('Configuration exceeds 4 MiB');
   const parent = path.dirname(target);
   checkDirectory(parent, true);
@@ -146,16 +168,13 @@ function createExclusive(target, contents) {
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
     temporaryOwned = true;
+    if (restricted) restrictFile(temporary);
     fs.writeFileSync(fd, contents, 'utf8');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    checkDirectory(parent);
-    // A hard link publishes complete bytes atomically and cannot replace another startup's file.
-    try { fs.linkSync(temporary, target); } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    readConfig(target);
+    temporaryOwned = false;
+    return temporary;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
     if (temporaryOwned) {
@@ -166,7 +185,56 @@ function createExclusive(target, contents) {
   }
 }
 
-/** Resolve an explicit config unchanged, or initialize userData/test.local.json once. */
+function createExclusive(target, contents, restricted = false) {
+  const temporary = writeTemporary(target, contents, restricted);
+  try {
+    checkDirectory(path.dirname(target));
+    // A hard link publishes complete bytes atomically and cannot replace another startup's file.
+    try { fs.linkSync(temporary, target); } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    readConfig(target);
+  } finally { fs.unlinkSync(temporary); }
+}
+
+function cloudMigration(value) {
+  const backend = value.data_server_backend ?? 'auto';
+  const effectiveBackend = backend === 'auto' ? (value.data_server_url ? 'http' : 'postgresql') : backend;
+  const projectAccount = (value.data_server_db_name ?? 'xianyu') === 'xianyu'
+    && (value.data_server_db_user ?? 'xianyu_app') === 'xianyu_app';
+  const projectDatabase = projectAccount && ((effectiveBackend === 'postgresql'
+    && value.data_server_db_host === '47.113.126.29' && value.data_server_db_port === 5432)
+    || (effectiveBackend === 'mysql'
+      && value.data_server_db_host === '127.0.0.1' && value.data_server_db_port === 13306));
+  if (!projectDatabase) return null;
+  return { ...value, data_server_backend: 'http', data_server_url: 'https://47.113.126.29',
+    data_server_enabled: false, data_server_db_password: '' };
+}
+
+function backupConfiguration(directory, contents) {
+  const backup = path.join(directory, 'test.before-v62.' + randomBytes(16).toString('hex') + '.local.json');
+  createExclusive(backup, contents, true);
+}
+
+function migrateInstalledConfiguration(target) {
+  const original = readSnapshot(target);
+  const migrated = cloudMigration(original.value);
+  if (!migrated) return;
+  backupConfiguration(path.dirname(target), original.contents);
+  const temporary = writeTemporary(target, JSON.stringify(migrated, null, 2) + '\n', true);
+  try {
+    if (!readSnapshot(target).contents.equals(original.contents)) {
+      throw new Error('Configuration changed during cloud migration; restart to retry');
+    }
+    fs.renameSync(temporary, target);
+  } finally {
+    try { fs.unlinkSync(temporary); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+/** Keep explicit configs untouched; initialize user data and migrate the project's old DB defaults. */
 function prepareData({ base, userData, example, explicitConfig, legacyConfig }) {
   const root = path.resolve(pathString(base, 'base'));
   if (explicitConfig !== undefined && explicitConfig !== null && explicitConfig !== '') {
@@ -180,7 +248,7 @@ function prepareData({ base, userData, example, explicitConfig, legacyConfig }) 
     if (error.code !== 'ENOENT') throw error;
     const migrating = legacyConfig !== undefined && legacyConfig !== null && legacyConfig !== '';
     const source = jsonPath(root, migrating ? legacyConfig : example, migrating ? 'legacyConfig' : 'example');
-    const value = readConfig(source);
+    const { value, contents } = readSnapshot(source);
     if (!migrating) cleanExample(value);
     const sourceDirectory = path.dirname(source);
     const origin = migrating
@@ -206,10 +274,13 @@ function prepareData({ base, userData, example, explicitConfig, legacyConfig }) 
         && path.normalize(value[field]) === path.join('sample_data', 'telegram.session')) continue;
       value[field] = resolved;
     }
-    createExclusive(target, JSON.stringify(value, null, 2) + '\n');
+    const cloud = cloudMigration(value);
+    if (migrating && cloud) backupConfiguration(directory, contents);
+    createExclusive(target, JSON.stringify(cloud || value, null, 2) + '\n', migrating && !!cloud);
+    migrateInstalledConfiguration(target);
     return target;
   }
-  readConfig(target);
+  migrateInstalledConfiguration(target);
   return target;
 }
 

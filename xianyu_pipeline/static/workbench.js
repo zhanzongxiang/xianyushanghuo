@@ -1444,6 +1444,7 @@
       ? "正在请求打开夸克登录窗口" : quarkLogin?.message || (state.quarkConfigured ? "已保存登录凭证" : "尚未登录")));
     $("quark-api-login-status").setAttribute("aria-busy", String(state.quarkLoginStarting || Boolean(data?.running && data.action === "quark-login")));
     $("config-fields").disabled = !state.configLoaded || state.pending;
+    for (const id of ["data-cloud-connect", "data-cloud-disconnect"]) $(id).disabled = isBusy() || !state.configLoaded;
     text("nav-download", data ? state.tasks.size : "—");
     text("nav-messages", state.catalog ? state.catalog.messages.length : "—");
     text("nav-upload", data ? allTasks().filter(isUploadTask).length : "—");
@@ -1522,7 +1523,7 @@
     text("data-sync-status", sync ? [labels[sync.stage] || "状态未知",
       sync.enabled ? `待同步 ${sync.pending || 0} 条` : "",
       sync.conflicts ? `冲突 ${sync.conflicts} 条` : "",
-      sync.last_sync ? `最近同步 ${updated(sync.last_sync)}` : "", sync.error || ""].filter(Boolean).join(" · ") : "未启用");
+      sync.last_sync ? `最近同步 ${updated(sync.last_sync)}` : "", sync.error || ""].filter(Boolean).join(" · ") : state.workbenchOK ? "同步状态暂不可用" : "正在读取同步状态");
     $("data-sync-now").disabled = state.pending || !sync?.enabled || sync.stage === "syncing";
     $("data-sync-conflicts").hidden = !sync?.conflicts;
     const kinds = {channels: "频道", topics: "话题", messages: "消息", cursors: "读取游标", tasks: "任务"};
@@ -1850,10 +1851,19 @@
     if (quarkAPI) {
       required.add("quark_api_parent_fid");
     }
-    const database = $("data_server_backend").value !== "http";
+    const database = ["mysql", "postgresql"].includes($("data_server_backend").value);
     $("data-db-fields").hidden = !database;
     $("data-http-fields").hidden = database;
-    $("data-db-check").hidden = !database;
+    $("data-sync-toggle").hidden = !database;
+    $("data_server_workspace").readOnly = !database;
+    text("data-workspace-label", database ? "工作空间" : "工作空间（授权后自动填写）");
+    if (database) $("data-sync-advanced").open = true;
+    $("data-cloud-disconnect").hidden = !state.config?.data_server_enabled || state.config?.data_server_backend !== "http";
+    text("data-check-label", database ? "测试数据库连接" : "测试云端连接");
+    if (!database && $("data_server_enabled").checked) {
+      required.add("data_server_url");
+      if (!state.dataTokenConfigured) required.add("data_server_token");
+    }
     if (database && $("data_server_enabled").checked) {
       for (const id of ["data_server_db_host", "data_server_db_port", "data_server_db_name", "data_server_db_user"]) required.add(id);
       if (!state.dataPasswordConfigured) required.add("data_server_db_password");
@@ -2069,7 +2079,7 @@
     catch (error) { setError("browser-info", `浏览器检查结果读取失败：${error.message}`, "browser-info"); }
   }
 
-  async function loadConfig() {
+  async function loadConfig({ preserveForm = false } = {}) {
     if (configRequest) return configRequest;
     const revision = state.formRevision;
     configRequest = (async () => {
@@ -2087,7 +2097,7 @@
         state.proxyProtected = /:\/\/[^\s/@]+@/.test(String(config.telegram_api_proxy_url || ""));
         if (state.proxyProtected) state.config.telegram_api_proxy_url = "";
         state.configLoaded = true;
-        if (revision === state.formRevision) {
+        if (!preserveForm && revision === state.formRevision) {
           for (const id of [...plainFields, ...numberFields]) {
             if (["source_channel_url", "source_topic_id"].includes(id)) continue;
             const input = $(id);
@@ -2101,6 +2111,7 @@
           $("quark_cookie").value = state.quarkConfigured ? savedHashMask : "";
           $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
           $("data_server_db_password").value = state.dataPasswordConfigured ? savedHashMask : "";
+          $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "授权码，已保存并隐藏" : "授权码");
           $("telegram_api_hash").setAttribute("aria-label", state.apiConfigured ? "Telegram API Hash，已保存并隐藏" : "Telegram API Hash");
           state.configDirty = false;
           text("config-dirty", "");
@@ -2131,22 +2142,29 @@
     return false;
   }
 
+  function validateCloud() {
+    $("form-error").hidden = true;
+    for (const id of ["data_server_url", "data_server_token"]) {
+      $(id).classList.remove("field-error"); $(id).removeAttribute("aria-invalid");
+    }
+    let endpoint;
+    try { endpoint = new URL($("data_server_url").value.trim()); } catch { return failField("data_server_url", "请填写管理员提供的云端服务地址"); }
+    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password
+        || endpoint.pathname !== "/" || endpoint.search || endpoint.hash
+        || (endpoint.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname))) {
+      return failField("data_server_url", "服务地址须为 HTTPS 根地址；仅 localhost、127.0.0.1 或 [::1] 可使用 HTTP，且不能包含账号、密码、路径、查询参数或片段");
+    }
+    const token = $("data_server_token").value.trim();
+    if ((!token && !state.dataTokenConfigured) || (token && !(state.dataTokenConfigured && token === savedHashMask) && !/^[!-~]{32,256}$/.test(token))) {
+      return failField("data_server_token", "请填写管理员发放的授权码（32 至 256 位可见 ASCII 字符）");
+    }
+    return true;
+  }
+
   function validate(purpose = "save") {
     $("form-error").hidden = true;
     for (const id of formFields) { $(id).classList.remove("field-error"); $(id).removeAttribute("aria-invalid"); }
-    if ($("data_server_enabled").checked && $("data_server_backend").value === "http") {
-      let endpoint;
-      try { endpoint = new URL($("data_server_url").value.trim()); } catch { return failField("data_server_url", "请填写数据服务地址"); }
-      if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password
-          || endpoint.pathname !== "/" || endpoint.search || endpoint.hash
-          || (endpoint.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname))) {
-        return failField("data_server_url", "远程使用 HTTPS，SSH 隧道使用 http://127.0.0.1:8780");
-      }
-      const token = $("data_server_token").value.trim();
-      if ((!token && !state.dataTokenConfigured) || (token && !(state.dataTokenConfigured && token === savedHashMask) && !/^[!-~]{32,}$/.test(token))) {
-        return failField("data_server_token", "请填写至少 32 位的访问令牌");
-      }
-    }
+    if ($("data_server_enabled").checked && $("data_server_backend").value === "http" && !validateCloud()) return false;
     if ($("data_server_backend").value !== "http") {
       if (!/^[A-Za-z0-9_.:\-]{1,253}$/.test($("data_server_db_host").value.trim())) return failField("data_server_db_host", "请填写数据库 IP 或主机名");
       for (const id of ["data_server_db_name", "data_server_db_user"]) {
@@ -2837,8 +2855,12 @@
   $("logs").addEventListener("scroll", () => {
     if ($("logs").scrollTop + $("logs").clientHeight < $("logs").scrollHeight - 20) $("follow-logs").checked = false;
   });
-  $("config-form").addEventListener("input", () => {
+  $("config-form").addEventListener("input", (event) => {
     state.configDirty = true; state.formRevision++; text("config-dirty", "未保存更改");
+    if (event.target.id.startsWith("data_server_")) {
+      $("data-db-check-result").hidden = true;
+      text("data-db-check-result", "");
+    }
   });
   $("upload_provider").addEventListener("change", markRequired);
   for (const id of ["telegram_ghelper_profile", "telegram_api_proxy_url"]) {
@@ -2936,6 +2958,43 @@
     })();
   });
   $("data_server_enabled").addEventListener("change", markRequired);
+  async function refreshCloudConfig() {
+    if (!await loadConfig({ preserveForm: true })) throw new Error("云端设置已保存，但读取失败，请刷新后重试");
+    for (const id of ["data_server_backend", "data_server_url", "data_server_workspace"]) $(id).value = state.config[id];
+    $("data_server_enabled").checked = state.config.data_server_enabled;
+    $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
+    $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "授权码，已保存并隐藏" : "授权码");
+    markRequired();
+  }
+  $("data-cloud-connect").addEventListener("click", () => {
+    if (isBusy() || !state.configLoaded || !validateCloud()) return;
+    const token = $("data_server_token").value.trim();
+    const payload = { url: $("data_server_url").value.trim().replace(/\/$/, "") };
+    if (token && !(state.dataTokenConfigured && token === savedHashMask)) payload.token = token;
+    void mutation(async () => {
+      $("data-db-check-result").hidden = false;
+      $("data-db-check-result").setAttribute("aria-busy", "true");
+      text("data-db-check-result", "正在验证云端授权…");
+      try {
+        const result = await post("/api/data-connect", payload);
+        await refreshCloudConfig();
+        text("data-db-check-result", result.message); notice(result.message);
+      } catch (error) {
+        text("data-db-check-result", error.message);
+        throw error;
+      } finally { $("data-db-check-result").setAttribute("aria-busy", "false"); }
+    }).then(() => $("data-cloud-connect").focus());
+  });
+  $("data-cloud-disconnect").addEventListener("click", () => {
+    if (isBusy() || !state.configLoaded) return;
+    void mutation(async () => {
+      await post("/api/config", { data_server_enabled: false });
+      await refreshCloudConfig();
+      $("data-db-check-result").hidden = false;
+      text("data-db-check-result", "已关闭云端同步，继续在本机使用");
+      notice("已关闭云端同步，继续在本机使用");
+    }).then(() => $("data-cloud-connect").focus());
+  });
   $("data_server_backend").addEventListener("change", () => {
     const backend = $("data_server_backend").value;
     const port = $("data_server_db_port");
@@ -2944,23 +3003,35 @@
     markRequired();
   });
   $("data-db-check").addEventListener("click", () => {
-    if (state.configDirty) { setError("action", "请先保存数据库设置"); return; }
+    if (state.pending || !state.configLoaded) return;
+    if (state.configDirty) {
+      const message = "请先保存云端同步设置，再测试连接";
+      $("data-db-check-result").hidden = false;
+      text("data-db-check-result", message);
+      setError("action", message); return;
+    }
+    const target = $("data_server_backend").value === "http" ? "云端服务" : "数据库";
     void mutation(async () => {
       $("data-db-check").disabled = true;
       $("data-db-check-result").hidden = false;
-      text("data-db-check-result", "正在测试数据库连接…");
+      $("data-db-check-result").setAttribute("aria-busy", "true");
+      text("data-db-check-result", `正在测试${target}连接…`);
       try {
         const result = await post("/api/data-check");
+        if (typeof result?.message !== "string" || !result.message.trim()) throw new Error("连接检查未返回结果，请重试");
         text("data-db-check-result", result.message); notice(result.message);
       } catch (error) {
         text("data-db-check-result", error.message);
         throw error;
-      } finally { $("data-db-check").disabled = false; }
+      } finally {
+        $("data-db-check").disabled = false;
+        $("data-db-check-result").setAttribute("aria-busy", "false");
+      }
     });
   });
   for (const [id, choice] of [["data-sync-now", null], ["data-sync-server", "server"], ["data-sync-local", "local"]]) {
     $(id).addEventListener("click", () => {
-      if (state.configDirty) { setError("action", "请先保存服务器设置"); return; }
+      if (state.configDirty) { setError("action", "请先保存云端同步设置"); return; }
       if (choice && !confirm(choice === "server" ? "用服务器版本替换所有冲突记录？" : "用本机版本覆盖所有冲突记录？")) return;
       void mutation(async () => { await post("/api/data-sync", choice ? {resolve: choice} : {}); notice("已请求同步"); });
     });

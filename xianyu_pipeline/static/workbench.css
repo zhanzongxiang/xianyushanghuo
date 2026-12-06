@@ -1806,6 +1806,11 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .section-heading h2 { margin: 0; }
 .inline-actions { display: flex; align-items: center; gap: 8px; }
 .sync-actions { flex-wrap: wrap; }
+#data-sync-advanced { min-width: 0; color: var(--muted); font-size: 12.5px; }
+#data-sync-advanced summary { cursor: pointer; margin-bottom: 10px; }
+#data-sync-advanced label { display: flex; flex-direction: column; gap: 6px; }
+.settings-section .inline-actions { flex-wrap: wrap; }
+#data-sync-status, #data-db-check-result, #data-cloud-hint { min-width: 0; overflow-wrap: anywhere; }
 .sync-conflicts { font-size: 12px; overflow-wrap: anywhere; }
 .sync-conflict { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .sync-conflict p { margin: 5px 0; color: var(--muted); white-space: pre-wrap; }
@@ -2111,6 +2116,9 @@ dialog::backdrop {
    Streamlined Minimalist Dark Overrides (De-cluttered Layout)
    =========================== */
 .app { grid-template-columns: 214px minmax(0, 1fr); }
+@media (max-width: 900px) {
+  body[data-view=settings] .app { grid-template-columns: 64px minmax(0, 1fr); }
+}
 
 /* Cleaner, calmer sidebar */
 .sidebar { padding: 14px 10px 12px; }

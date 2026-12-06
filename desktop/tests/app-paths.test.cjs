@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { prepareData } = require('../app-paths.cjs');
 
 const FIELDS = ['inbox_dir', 'work_dir', 'output_dir', 'telegram_session',
@@ -175,6 +175,199 @@ test('an existing user configuration wins and is left byte-for-byte unchanged', 
   fs.writeFileSync(target, contents);
   assert.equal(prepareData({ ...options, example: 'missing.json', legacyConfig: 'missing.json' }), target);
   assert.equal(fs.readFileSync(target, 'utf8'), contents);
+});
+
+function cloudBackups(directory) {
+  return fs.readdirSync(directory).filter(name => /^test\.before-v62\.[a-f0-9]{32}\.local\.json$/.test(name));
+}
+
+function assertPrivate(filename) {
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
+    return;
+  }
+  const script = '$acl = [System.IO.File]::GetAccessControl($env:XIANYU_PRIVATE_CONFIG_PATH); '
+    + '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; '
+    + '[pscustomobject]@{ protected = $acl.AreAccessRulesProtected; '
+    + 'rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) '
+    + '| ForEach-Object { [pscustomobject]@{ sid = $_.IdentityReference.Value; '
+    + 'allow = $_.AccessControlType.ToString(); inherited = $_.IsInherited } }); sid = $sid } '
+    + '| ConvertTo-Json -Depth 4 -Compress;';
+  const acl = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { env: { ...process.env, XIANYU_PRIVATE_CONFIG_PATH: filename }, windowsHide: true, encoding: 'utf8' }));
+  assert.equal(acl.protected, true);
+  assert.deepEqual(acl.rules, [{ sid: acl.sid, allow: 'Allow', inherited: false }]);
+}
+
+for (const database of [
+  { data_server_backend: 'postgresql', data_server_db_host: '47.113.126.29', data_server_db_port: 5432 },
+  { data_server_backend: 'mysql', data_server_db_host: '127.0.0.1', data_server_db_port: 13306 },
+]) {
+  for (const token of ['', 'cloud-authorization-token-' + 'a'.repeat(32)]) {
+    test('existing ' + database.data_server_backend + ' project configuration migrates once with '
+      + (token ? 'a saved cloud token' : 'no cloud token'), t => {
+      const options = fixture(t);
+      fs.mkdirSync(options.userData);
+      const target = path.join(options.userData, 'test.local.json');
+      const old = { ...options.sample, ...database, data_server_enabled: true,
+        data_server_url: '', data_server_db_password: 'fixture-database-password', data_server_token: token,
+        data_server_workspace: 'personal-workspace', telegram_api_id: 123, telegram_api_hash: 'fixture-hash',
+        telegram_session: 'accounts/kept.session', inbox_dir: '../my-downloads',
+        work_dir: path.join(options.root, 'existing-tasks'), custom_setting: { keep: ['value'] } };
+      const contents = JSON.stringify(old, null, 4) + '\n';
+      fs.writeFileSync(target, contents);
+      fs.mkdirSync(old.work_dir);
+      const tasks = path.join(old.work_dir, 'workbench-tasks.json');
+      fs.writeFileSync(tasks, '[{"task_id":"existing"}]');
+      assert.equal(prepareData({ ...options, example: 'missing.json', legacyConfig: 'missing.json' }), target);
+      assert.deepEqual(read(target), { ...old, data_server_backend: 'http',
+        data_server_url: 'https://47.113.126.29', data_server_enabled: false, data_server_db_password: '' });
+      const backups = cloudBackups(options.userData);
+      assert.equal(backups.length, 1);
+      const backup = path.join(options.userData, backups[0]);
+      assert.equal(fs.readFileSync(backup, 'utf8'), contents);
+      assertPrivate(backup);
+      assertPrivate(target);
+      assert.equal(fs.readFileSync(tasks, 'utf8'), '[{"task_id":"existing"}]');
+      const migrated = fs.readFileSync(target);
+      const stat = fs.statSync(target);
+      prepareData(options);
+      assert.deepEqual(fs.readFileSync(target), migrated);
+      assert.equal(fs.statSync(target).mtimeMs, stat.mtimeMs);
+      assert.deepEqual(cloudBackups(options.userData), backups);
+      assert.equal(fs.readdirSync(options.userData).length, 2);
+      // Once the user explicitly enables a tested HTTP connection, restart must retain it.
+      const enabled = { ...read(target), data_server_enabled: true };
+      fs.writeFileSync(target, JSON.stringify(enabled));
+      prepareData(options);
+      assert.deepEqual(read(target), enabled);
+      assert.deepEqual(cloudBackups(options.userData), backups);
+    });
+  }
+}
+
+test('first import migrates project database, backs up exact source, and preserves legacy paths', t => {
+  const options = fixture(t);
+  localAppData(t, undefined);
+  const legacyConfig = path.join(options.base, 'legacy.json');
+  const old = { ...options.sample, data_server_backend: 'mysql', data_server_db_host: '127.0.0.1',
+    data_server_db_port: 13306, data_server_enabled: true, data_server_db_password: 'fixture-old-password',
+    telegram_api_hash: 'fixture-hash', data_server_token: '', tasks: ['preserved'] };
+  const original = JSON.stringify(old, null, 4) + '\n';
+  fs.writeFileSync(legacyConfig, original);
+  const target = prepareData({ ...options, legacyConfig });
+  const expected = { ...old, ...Object.fromEntries(FIELDS.map(field => [field, path.resolve(options.base, old[field])])),
+    data_server_backend: 'http', data_server_url: 'https://47.113.126.29',
+    data_server_enabled: false, data_server_db_password: '' };
+  assert.deepEqual(read(target), expected);
+  assert.equal(fs.readFileSync(legacyConfig, 'utf8'), original);
+  const backups = cloudBackups(options.userData);
+  assert.equal(backups.length, 1);
+  assert.equal(fs.readFileSync(path.join(options.userData, backups[0]), 'utf8'), original);
+  assertPrivate(path.join(options.userData, backups[0]));
+  prepareData(options);
+  assert.deepEqual(cloudBackups(options.userData), backups);
+});
+
+test('fresh HTTP installation stays disabled with no backup or database token', t => {
+  const options = fixture(t);
+  options.sample.data_server_backend = 'http';
+  options.sample.data_server_url = 'https://47.113.126.29';
+  fs.writeFileSync(options.example, JSON.stringify(options.sample));
+  const target = prepareData(options);
+  assert.equal(read(target).data_server_enabled, false);
+  assert.equal(read(target).data_server_backend, 'http');
+  assert.equal(read(target).data_server_url, 'https://47.113.126.29');
+  assert.equal(read(target).data_server_token, '');
+  assert.deepEqual(fs.readdirSync(options.userData), ['test.local.json']);
+});
+
+for (const custom of [
+  { data_server_backend: 'mysql', data_server_db_host: '127.0.0.1', data_server_db_port: 13306,
+    data_server_db_name: 'another-business-database' },
+  { data_server_backend: 'postgresql', data_server_db_host: '47.113.126.29', data_server_db_port: 5432,
+    data_server_db_user: 'another-business-user' },
+  { data_server_backend: 'postgresql', data_server_db_host: 'db.example.com', data_server_db_port: 5432 },
+  { data_server_backend: 'postgresql', data_server_db_host: '47.113.126.29', data_server_db_port: 15432 },
+  { data_server_backend: 'mysql', data_server_db_host: 'db.example.com', data_server_db_port: 13306 },
+  { data_server_backend: 'mysql', data_server_db_host: '127.0.0.1', data_server_db_port: 3306 },
+  { data_server_backend: 'postgresql', data_server_db_host: '127.0.0.1', data_server_db_port: 13306 },
+  { data_server_backend: 'mysql', data_server_db_host: '47.113.126.29', data_server_db_port: 5432 },
+  { data_server_backend: 'http', data_server_url: 'https://custom.example.com',
+    data_server_db_host: '47.113.126.29', data_server_db_port: 5432 },
+  { data_server_backend: 'auto', data_server_url: 'https://custom.example.com',
+    data_server_db_host: '47.113.126.29', data_server_db_port: 5432 },
+]) {
+  test('custom database or existing HTTP configuration is unchanged: ' + JSON.stringify(custom), t => {
+    const options = fixture(t);
+    fs.mkdirSync(options.userData);
+    const target = path.join(options.userData, 'test.local.json');
+    const old = { ...options.sample, ...custom, data_server_enabled: true,
+      data_server_db_password: 'fixture-custom-password', data_server_token: 'fixture-custom-token' };
+    const contents = JSON.stringify(old, null, 4) + '\n';
+    fs.writeFileSync(target, contents);
+    prepareData(options);
+    assert.equal(fs.readFileSync(target, 'utf8'), contents);
+    assert.deepEqual(fs.readdirSync(options.userData), ['test.local.json']);
+  });
+}
+
+for (const backend of [undefined, 'auto']) {
+  test('legacy default PostgreSQL selection migrates with backend ' + backend, t => {
+    const options = fixture(t);
+    fs.mkdirSync(options.userData);
+    const target = path.join(options.userData, 'test.local.json');
+    fs.writeFileSync(target, JSON.stringify({ data_server_backend: backend,
+      data_server_db_host: '47.113.126.29', data_server_db_port: 5432, data_server_enabled: false }));
+    prepareData(options);
+    assert.equal(read(target).data_server_backend, 'http');
+    assert.equal(read(target).data_server_enabled, false);
+    assert.equal(Object.hasOwn(read(target), 'data_server_token'), false);
+  });
+}
+
+test('failed atomic cloud replacement preserves original configuration and private backup', t => {
+  const options = fixture(t);
+  fs.mkdirSync(options.userData);
+  const target = path.join(options.userData, 'test.local.json');
+  const original = JSON.stringify({ data_server_backend: 'postgresql', data_server_db_host: '47.113.126.29',
+    data_server_db_port: 5432, data_server_db_password: 'fixture-password', data_server_enabled: true });
+  fs.writeFileSync(target, original);
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (source, destination) => {
+      assert.equal(destination, target);
+      assert.equal(path.dirname(source), options.userData);
+      assert.equal(read(source).data_server_backend, 'http');
+      assert.equal(fs.readFileSync(target, 'utf8'), original);
+      throw new Error('fixture replacement failed');
+    };
+    assert.throws(() => prepareData(options), /fixture replacement failed/);
+  } finally { fs.renameSync = rename; }
+  assert.equal(fs.readFileSync(target, 'utf8'), original);
+  const backups = cloudBackups(options.userData);
+  assert.equal(backups.length, 1);
+  assert.equal(fs.readFileSync(path.join(options.userData, backups[0]), 'utf8'), original);
+  assertPrivate(path.join(options.userData, backups[0]));
+  assert.equal(fs.readdirSync(options.userData).length, 2);
+  prepareData(options);
+  assert.equal(read(target).data_server_backend, 'http');
+});
+
+test('cloud backup publication failure leaves installed configuration untouched', t => {
+  const options = fixture(t);
+  fs.mkdirSync(options.userData);
+  const target = path.join(options.userData, 'test.local.json');
+  const original = JSON.stringify({ data_server_backend: 'mysql', data_server_db_host: '127.0.0.1',
+    data_server_db_port: 13306, data_server_db_password: 'fixture-password', data_server_enabled: true });
+  fs.writeFileSync(target, original);
+  const link = fs.linkSync;
+  try {
+    fs.linkSync = () => { throw new Error('fixture backup failed'); };
+    assert.throws(() => prepareData(options), /fixture backup failed/);
+  } finally { fs.linkSync = link; }
+  assert.equal(fs.readFileSync(target, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(options.userData), ['test.local.json']);
 });
 
 for (const source of ['example', 'legacy', 'existing']) {

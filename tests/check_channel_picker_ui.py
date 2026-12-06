@@ -68,6 +68,7 @@ class Fixture:
         self.catalog = self.empty_catalog("fixture_saved")
         self.posts = []
         self.selection_fails = False
+        self.cloud_fails = False
         self.joined_gets = 0
         self.rows = [
             {"key": "fixture_public", "target": "fixture_public", "id": 1001,
@@ -180,11 +181,24 @@ class Fixture:
                 if self.config.get("data_server_enabled"):
                     self.workbench["data_sync"] = {"enabled": True, "stage": "connected", "pending": 0,
                                                    "conflicts": 0, "error": "", "last_sync": "2026-10-20T01:00:00Z"}
+                else:
+                    self.workbench["data_sync"] = {"enabled": False, "stage": "disabled", "pending": 0, "conflicts": 0, "error": ""}
                 channel = next(row for row in self.saved["channels"]
                                if row["url"] == self.config["source_channel_url"])
                 self.saved["active"] = channel["key"]
                 self.catalog = self.empty_catalog(channel["key"])
                 route.fulfill(json={"message": "fixture saved"})
+                return
+            if path == "/api/data-connect":
+                if self.cloud_fails:
+                    route.fulfill(status=400, json={"message": "授权码无效或已停用"})
+                    return
+                self.config.update(data_server_backend="http", data_server_enabled=True,
+                                   data_server_url=payload["url"], data_server_workspace="customer_fixture",
+                                   data_server_token_configured=True)
+                self.workbench["data_sync"] = {"enabled": True, "stage": "connected", "pending": 0,
+                                               "conflicts": 0, "error": ""}
+                route.fulfill(json={"message": "授权成功，已开启云端同步", "workspace": "customer_fixture"})
                 return
             if path == "/api/data-check":
                 route.fulfill(json={"message": "数据库连接成功"})
@@ -495,15 +509,17 @@ def check_view(page, fixture: Fixture, origin: str, label: str, unique: str) -> 
     assert_no_overflow(page, f"{label}: final overflow")
 
     page.locator(".nav-item[data-view='settings']").click()
-    page.locator("#data_server_enabled").check()
-    page.locator("#data_server_backend").select_option("http")
+    assert page.locator("#data_server_backend").input_value() == "http"
+    assert page.locator("#data-db-fields").is_hidden()
     page.locator("#data_server_url").fill("http://47.113.126.29:8780")
     page.locator("#data_server_token").fill("offline-sync-token-" + "a" * 32)
-    page.locator("#save-config").click()
+    page.locator("#data-cloud-connect").click()
     assert page.locator("#data_server_url").get_attribute("aria-invalid") == "true"
     page.locator("#data_server_url").fill("http://127.0.0.1:8780")
-    page.locator("#save-config").click()
-    page.wait_for_function("document.getElementById('config-dirty').textContent === ''")
+    page.locator("#data-cloud-connect").click()
+    page.wait_for_function("document.getElementById('data_server_token').value === '********'")
+    assert page.locator("#data_server_workspace").input_value() == "customer_fixture"
+    assert page.locator("#data_server_workspace").get_attribute("readonly") is not None
     assert page.locator("#data_server_token").input_value() == "********"
     assert "data_server_token" not in fixture.config
     assert page.locator("#data-sync-now").is_enabled()
@@ -521,6 +537,7 @@ def check_view(page, fixture: Fixture, origin: str, label: str, unique: str) -> 
         page.locator("#data-sync-" + choice).click()
         page.locator("#data-sync-" + choice).wait_for(state="hidden")
         assert any(path == "/api/data-sync" and payload == {"resolve": choice} for path, payload in fixture.posts)
+    page.locator("#data-sync-advanced summary").click()
     page.locator("#data_server_backend").select_option("mysql")
     assert page.locator("#data_server_db_port").input_value() == "3306"
     assert page.locator("#data-db-fields").is_visible()

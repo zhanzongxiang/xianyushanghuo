@@ -1,0 +1,25 @@
+[Unit]
+Description=XianYu authenticated metadata gateway
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xianyu-cloud
+Group=xianyu-cloud
+WorkingDirectory=/opt/xianyu-cloud
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/xianyu-cloud/venv/bin/python -m xianyu_pipeline.cloud_gateway --config /etc/xianyu-cloud/gateway.json --host 127.0.0.1 --port 8781
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/xianyu-cloud
+UMask=0077
+MemoryMax=192M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

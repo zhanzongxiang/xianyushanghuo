@@ -33,8 +33,32 @@
     return;
   }
   let grants = [], pendingDelete = '', returnFocus = null, busy = false, loaded = false;
+  let shared = null;
+  $('shared-url').value = location.origin;
   const usageText = {used: '有使用记录', unused: '尚未使用', unknown: '无历史使用记录'};
   const date = value => value ? new Date(value).toLocaleString('zh-CN', {hour12: false}) : '—';
+  async function refreshShared() {
+    const status = await request('/admin/api/shared-sync');
+    const firstLoad = shared === null;
+    shared = status;
+    $('shared-status').textContent = status.configured ? `统一密码已设置 · ${status.enabled ? '同步已启用' : '同步已停用'} · 所有电脑共享空间 ${status.workspace}` : '尚未设置统一同步密码';
+    $('shared-usage').textContent = status.configured ? `最近使用：${date(status.last_used_at)} · 最近同步：${date(status.last_sync_at)} · 成功请求 / 同步：${status.request_count} / ${status.sync_count}` : '';
+    if (firstLoad || status.configured) $('shared-workspace').value = status.workspace;
+    $('shared-workspace').readOnly = status.configured;
+    $('shared-password').required = !status.configured;
+    $('shared-confirm').required = !status.configured;
+    $('existing-workspaces').innerHTML = (status.existing_workspaces || []).map(space => `<option value="${escape(space)}"></option>`).join('');
+    if (!status.configured && status.existing_workspaces?.length > 1) {
+      $('shared-help').textContent = `已有空间：${status.existing_workspaces.join('、')}。请选择需要共享的原空间，不会自动合并数据。`;
+    }
+    $('legacy-management').hidden = status.configured;
+    if (firstLoad && !status.configured) $('legacy-management').open = true;
+    $('toggle-shared').hidden = !status.configured;
+    $('toggle-shared').textContent = status.enabled ? '停用同步' : '启用同步';
+    $('save-shared').textContent = status.configured ? '更换同步密码' : '保存同步密码';
+    $('save-shared').disabled = busy;
+    $('usage-warning').hidden = !status.usage_warning;
+  }
   function render() {
     const query = $('search').value.trim().toLocaleLowerCase();
     const status = $('status').value;
@@ -71,6 +95,8 @@
     $('logout').disabled = value;
     $('confirm-delete').disabled = value;
     $('cancel-delete').disabled = value;
+    for (const name of ['save-shared', 'toggle-shared', 'refresh-shared', 'shared-password', 'shared-confirm', 'shared-workspace']) $(name).disabled = value;
+    $('save-shared').disabled = value || shared === null;
     document.querySelectorAll('[data-action]').forEach(button => { button.disabled = value; });
   }
   function restoreFocus(action) {
@@ -79,6 +105,41 @@
   }
   $('search').addEventListener('input', render);
   $('status').addEventListener('change', render);
+  $('refresh-shared').addEventListener('click', async () => {
+    if (busy) return;
+    setBusy(true); message('error', '');
+    try { await refreshShared(); } catch (error) { message('error', error.message); }
+    finally { setBusy(false); }
+  });
+  $('shared-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (busy || !shared) return;
+    const password = $('shared-password').value;
+    if (!/^[!-~]{12,256}$/.test(password)) {
+      message('error', '同步密码须为12至256位英文字母、数字或符号，不含空格'); $('shared-password').focus(); return;
+    }
+    if (password !== $('shared-confirm').value) {
+      message('error', '两次输入的同步密码不一致'); $('shared-confirm').focus(); return;
+    }
+    setBusy(true); message('error', ''); message('notice', '');
+    try {
+      await post('/admin/api/shared-sync', {password, workspace: $('shared-workspace').value, enabled: true});
+      $('shared-password').value = ''; $('shared-confirm').value = '';
+      message('notice', '同步密码已保存。所有电脑使用此密码连接，共享原空间数据。');
+      await refreshShared();
+    } catch (error) { message('error', error.message); }
+    finally { setBusy(false); $('save-shared').focus(); }
+  });
+  $('toggle-shared').addEventListener('click', async () => {
+    if (busy || !shared?.configured) return;
+    setBusy(true); message('error', '');
+    try {
+      await post('/admin/api/shared-sync', {enabled: !shared.enabled});
+      await refreshShared();
+      message('notice', shared.enabled ? '云端同步已启用，使用原密码连接。' : '云端同步已停用，本地资料和共享数据保留。');
+    } catch (error) { message('error', error.message); }
+    finally { setBusy(false); $('toggle-shared').focus(); }
+  });
   $('refresh').addEventListener('click', async () => {
     message('error', '');
     try { await refresh(); } catch (error) { message('error', error.message); }
@@ -147,6 +208,6 @@
     try { await post('/admin/api/logout'); location.replace('/admin/login'); }
     catch (error) { message('error', error.message); setBusy(false); }
   });
-  window.addEventListener('pagehide', () => { $('issued-code').value = ''; });
-  refresh().catch(error => message('error', error.message));
+  window.addEventListener('pagehide', () => { $('issued-code').value = ''; $('shared-password').value = ''; $('shared-confirm').value = ''; });
+  refreshShared().then(() => { if (!shared.configured) return refresh(); }).catch(error => message('error', error.message));
 })();

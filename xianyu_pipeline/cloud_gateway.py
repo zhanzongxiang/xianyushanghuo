@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import getpass
 import hashlib
 import hmac
 import json
@@ -18,7 +19,9 @@ from .data_protocol import DIGEST, MAX_ASSET, MAX_JSON, encoded
 from .data_server import image_mime
 from .database_storage import SQLDatabase, database_engine
 from .cloud_grants import GrantStore, load_settings, issue_access, revoke_access
-from .cloud_admin import CloudAdmin, initialize_admin
+from .cloud_admin import CloudAdmin, initialize_admin, credentials_path
+from .admin_auth import verify_password
+from .cloud_shared import SharedPasswordVerifier
 
 
 def create_gateway(address, settings_path: Path, *, engine=None):
@@ -26,6 +29,7 @@ def create_gateway(address, settings_path: Path, *, engine=None):
     settings = load_settings(settings_path)
     grants = GrantStore(settings_path)
     grants.load()  # Fail closed if the configured authorization file is missing or invalid.
+    password_verifier = SharedPasswordVerifier()
     if engine is None:
         values = settings["database"]
         config = SimpleNamespace(**{
@@ -65,7 +69,8 @@ def create_gateway(address, settings_path: Path, *, engine=None):
                     self.rfile.read(length)
                 self.body_read = True
             if status == 200 and getattr(self, "native_digest", None):
-                grants.record_success(self.native_digest, sync=urlsplit(self.path).path == "/v1/sync")
+                grants.record_success(self.native_digest, sync=urlsplit(self.path).path == "/v1/sync",
+                                      shared=getattr(self, "native_shared", False))
             body = encoded(value).encode() if isinstance(value, dict) else value
             self.send_response(status)
             self.send_header("Content-Type", mime)
@@ -91,17 +96,28 @@ def create_gateway(address, settings_path: Path, *, engine=None):
                 self.respond(403, {"message": "请求来源无效"})
                 return None
             supplied = self.headers.get("Authorization", "")
-            if not supplied.startswith("Bearer ") or not 32 <= len(supplied[7:]) <= 256:
-                self.respond(401, {"message": "授权码无效或已停用"})
+            if (not supplied.startswith("Bearer ") or not 12 <= len(supplied[7:]) <= 256
+                    or any(not 33 <= ord(c) <= 126 for c in supplied[7:])):
+                self.respond(401, {"message": "同步密码错误或同步已停用"})
                 return None
             digest = hashlib.sha256(supplied[7:].encode()).hexdigest()
             try:
-                current = grants.load()
+                current = grants.authorization()
             except (ValueError, OSError, TypeError):
                 self.respond(503, {"message": "授权配置暂时不可用"})
                 return None
-            grant = next((value for key, value in current.items()
-                          if hmac.compare_digest(digest, key)), None)
+            self.native_shared = "shared_sync" in current
+            if self.native_shared:
+                grant = current["shared_sync"]
+                status = password_verifier.check(supplied[7:], grant["password_hash"]) if grant["enabled"] else 401
+                if status != 200:
+                    self.respond(status, {"message": "密码错误次数过多，请稍后重试" if status == 429 else "同步密码错误或同步已停用"},
+                                 headers={"Retry-After": "60"} if status == 429 else None)
+                    return None
+                digest = hashlib.sha256(grant["password_hash"].encode()).hexdigest()
+            else:
+                grant = next((value for key, value in current["grants"].items()
+                              if hmac.compare_digest(digest, key)), None)
             if not isinstance(grant, dict) or grant.get("enabled") is not True:
                 self.respond(401, {"message": "授权码无效或已停用"})
                 return None
@@ -206,8 +222,24 @@ def main():
     actions.add_argument("--revoke-grant", help="SHA256 digest listed in the server grant file")
     actions.add_argument("--migrate-grants", action="store_true", help="Create the external grants_file from legacy embedded grants; never overwrite")
     actions.add_argument("--init-admin", metavar="USERNAME", help="Create administrator credentials using an interactive password prompt")
+    actions.add_argument("--set-sync-password", action="store_true", help="Set the one shared synchronization password using a hidden prompt")
+    parser.add_argument("--workspace", help="Existing business workspace to share on first password setup")
     parser.add_argument("--label", default="")
     args = parser.parse_args()
+    if args.workspace is not None and not args.set_sync_password:
+        parser.error("--workspace requires --set-sync-password")
+    if args.set_sync_password:
+        password = getpass.getpass("统一同步密码（至少12位字母、数字或符号）: ")
+        if password != getpass.getpass("再次输入同步密码: "):
+            raise ValueError("两次密码不一致")
+        settings = load_settings(args.config)
+        if settings.get("admin"):
+            admin_hash = json.loads(credentials_path(args.config).read_text(encoding="utf-8"))["password_hash"]
+            if verify_password(password, admin_hash):
+                raise ValueError("同步密码必须与管理员登录密码不同")
+        result = GrantStore(args.config).configure_shared(password=password, workspace=args.workspace, enabled=True)
+        print("Shared synchronization password saved; workspace: " + result["workspace"])
+        return
     if args.migrate_grants:
         GrantStore(args.config).migrate()
         print("Grant storage initialized; existing codes preserved")

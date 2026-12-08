@@ -17,12 +17,77 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from test_cloud_admin import PASSWORD, running_gateway
 from test_cloud_gateway import payload
+from test_cloud_shared import SYNC_PASSWORD, NEW_PASSWORD
 
 ARTIFACTS = ROOT / "tests" / "artifacts"
 
 
 def no_overflow(page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+
+def check_shared(page, cloud, name):
+    old_code = cloud.store.issue("customer_fixture")
+    page.locator("#shared-workspace").fill("customer_fixture")
+    page.locator("#shared-password").fill(SYNC_PASSWORD)
+    page.locator("#shared-confirm").fill(NEW_PASSWORD)
+    page.locator("#save-shared").click()
+    page.wait_for_function("() => document.getElementById('error').textContent.includes('不一致')")
+    assert not cloud.store.shared_status()["configured"]
+    page.locator("#shared-password").fill(PASSWORD)
+    page.locator("#shared-confirm").fill(PASSWORD)
+    page.locator("#save-shared").click()
+    page.wait_for_function("() => document.getElementById('error').textContent.includes('管理员')")
+    assert not cloud.store.shared_status()["configured"]
+    page.locator("#shared-password").fill(SYNC_PASSWORD)
+    page.locator("#shared-confirm").fill(SYNC_PASSWORD)
+    def fail_save(route):
+        if route.request.method == "POST":
+            route.fulfill(status=503, json={"message": "测试保存失败"})
+        else:
+            route.continue_()
+    page.route("**/admin/api/shared-sync", fail_save)
+    page.locator("#save-shared").click()
+    page.wait_for_function("() => document.getElementById('error').textContent.includes('保存失败')")
+    assert page.locator("#shared-password").input_value() == SYNC_PASSWORD
+    assert page.locator("#shared-workspace").input_value() == "customer_fixture"
+    page.unroute("**/admin/api/shared-sync", fail_save)
+    page.locator("#save-shared").click()
+    page.wait_for_function("() => document.getElementById('shared-status').textContent.includes('已启用')")
+    assert page.locator("#legacy-management").is_hidden()
+    assert page.locator("#shared-workspace").get_attribute("readonly") is not None
+    assert page.locator("#shared-url").input_value() == cloud.url
+    assert page.locator("#shared-password").input_value() == ""
+    assert page.locator("#shared-confirm").input_value() == ""
+    with httpx.Client(base_url=cloud.url, trust_env=False) as client:
+        def health(password):
+            return client.get("/v1/health", headers={"Authorization": "Bearer " + password})
+        assert health(old_code).status_code == 401
+        assert health(SYNC_PASSWORD).status_code == 200
+        page.locator("#shared-password").fill(NEW_PASSWORD)
+        page.locator("#shared-confirm").fill(NEW_PASSWORD)
+        page.locator("#refresh-shared").click()
+        page.wait_for_function("() => !document.getElementById('refresh-shared').disabled")
+        assert page.locator("#shared-password").input_value() == NEW_PASSWORD
+        assert "1 / 0" in page.locator("#shared-usage").inner_text()
+        page.locator("#shared-confirm").press("Enter")
+        page.wait_for_function("() => document.getElementById('shared-password').value === ''")
+        assert health(SYNC_PASSWORD).status_code == 401
+        assert health(NEW_PASSWORD).status_code == 200
+        page.locator("#toggle-shared").click()
+        page.wait_for_function("() => document.getElementById('shared-status').textContent.includes('已停用')")
+        assert health(NEW_PASSWORD).status_code == 401
+        assert health(old_code).status_code == 401
+        page.locator("#toggle-shared").click()
+        page.wait_for_function("() => document.getElementById('shared-status').textContent.includes('已启用')")
+        assert health(NEW_PASSWORD).status_code == 200
+    page.reload()
+    page.wait_for_function("() => document.getElementById('shared-status').textContent.includes('已启用')")
+    assert page.locator("#legacy-management").is_hidden()
+    assert page.locator("#shared-password").input_value() == ""
+    assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+    no_overflow(page)
+    page.screenshot(path=str(ARTIFACTS / f"cloud-shared-{name}.png"), full_page=True)
 
 
 def check(browser, size, name):
@@ -123,12 +188,13 @@ def check(browser, size, name):
             page.locator("#delete-dialog").wait_for(state="hidden")
             page.wait_for_function("() => document.getElementById('total').textContent === '0'")
             assert native.get("/v1/health").status_code == 401
+        check_shared(page, cloud, name)
         page.locator("#logout").click()
         page.wait_for_url("**/admin/login")
         assert page.request.get(cloud.url + "/admin/api/grants").status == 401
         assert not errors, errors
         context.close()
-        print(f"{name}: login, issue, copy, search, usage, revoke, enable, delete, logout passed")
+        print(f"{name}: legacy grants, shared password setup, errors, rotation, usage, toggle, reload, logout passed")
 
 
 def main():

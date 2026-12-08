@@ -1856,7 +1856,7 @@
     $("data-http-fields").hidden = database;
     $("data-sync-toggle").hidden = !database;
     $("data_server_workspace").readOnly = !database;
-    text("data-workspace-label", database ? "工作空间" : "工作空间（授权后自动填写）");
+    text("data-workspace-label", database ? "工作空间" : "共享空间（连接后自动填写）");
     if (database) $("data-sync-advanced").open = true;
     $("data-cloud-disconnect").hidden = !state.config?.data_server_enabled || state.config?.data_server_backend !== "http";
     text("data-check-label", database ? "测试数据库连接" : "测试云端连接");
@@ -2111,7 +2111,7 @@
           $("quark_cookie").value = state.quarkConfigured ? savedHashMask : "";
           $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
           $("data_server_db_password").value = state.dataPasswordConfigured ? savedHashMask : "";
-          $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "授权码，已保存并隐藏" : "授权码");
+          $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "同步密码，已保存并隐藏" : "同步密码");
           $("telegram_api_hash").setAttribute("aria-label", state.apiConfigured ? "Telegram API Hash，已保存并隐藏" : "Telegram API Hash");
           state.configDirty = false;
           text("config-dirty", "");
@@ -2155,8 +2155,8 @@
       return failField("data_server_url", "服务地址须为 HTTPS 根地址；仅 localhost、127.0.0.1 或 [::1] 可使用 HTTP，且不能包含账号、密码、路径、查询参数或片段");
     }
     const token = $("data_server_token").value.trim();
-    if ((!token && !state.dataTokenConfigured) || (token && !(state.dataTokenConfigured && token === savedHashMask) && !/^[!-~]{32,256}$/.test(token))) {
-      return failField("data_server_token", "请填写管理员发放的授权码（32 至 256 位可见 ASCII 字符）");
+    if ((!token && !state.dataTokenConfigured) || (token && !(state.dataTokenConfigured && token === savedHashMask) && !/^[!-~]{12,256}$/.test(token))) {
+      return failField("data_server_token", "请填写同步密码（12 至 256 位英文字母、数字或符号，不含空格）");
     }
     return true;
   }
@@ -2963,7 +2963,7 @@
     for (const id of ["data_server_backend", "data_server_url", "data_server_workspace"]) $(id).value = state.config[id];
     $("data_server_enabled").checked = state.config.data_server_enabled;
     $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
-    $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "授权码，已保存并隐藏" : "授权码");
+    $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "同步密码，已保存并隐藏" : "同步密码");
     markRequired();
   }
   $("data-cloud-connect").addEventListener("click", () => {
@@ -2974,7 +2974,7 @@
     void mutation(async () => {
       $("data-db-check-result").hidden = false;
       $("data-db-check-result").setAttribute("aria-busy", "true");
-      text("data-db-check-result", "正在验证云端授权…");
+      text("data-db-check-result", "正在验证同步密码…");
       try {
         const result = await post("/api/data-connect", payload);
         await refreshCloudConfig();

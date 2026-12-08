@@ -191,14 +191,14 @@ class Fixture:
                 return
             if path == "/api/data-connect":
                 if self.cloud_fails:
-                    route.fulfill(status=400, json={"message": "授权码无效或已停用"})
+                    route.fulfill(status=400, json={"message": "同步密码错误或同步已停用"})
                     return
                 self.config.update(data_server_backend="http", data_server_enabled=True,
                                    data_server_url=payload["url"], data_server_workspace="customer_fixture",
                                    data_server_token_configured=True)
                 self.workbench["data_sync"] = {"enabled": True, "stage": "connected", "pending": 0,
                                                "conflicts": 0, "error": ""}
-                route.fulfill(json={"message": "授权成功，已开启云端同步", "workspace": "customer_fixture"})
+                route.fulfill(json={"message": "连接成功，已开启云端同步", "workspace": "customer_fixture"})
                 return
             if path == "/api/data-check":
                 route.fulfill(json={"message": "数据库连接成功"})

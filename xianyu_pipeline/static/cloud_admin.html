@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>授权码管理 · 素材工作台</title>
+  <title>云端同步管理 · 素材工作台</title>
   <link rel="stylesheet" href="/admin/static/workbench.css">
   <link rel="stylesheet" href="/admin/static/cloud_admin.css">
   <script defer src="/admin/static/lucide.js"></script>
@@ -12,12 +12,28 @@
 <body class="cloud-admin">
 <main>
   <header class="admin-heading">
-    <div><div class="admin-eyebrow"><i data-lucide="shield-check"></i> 素材工作台 · 服务器管理</div><h1>授权码管理</h1><p>为客户发放云端同步授权，查看使用记录并管理访问权限。</p></div>
+    <div><div class="admin-eyebrow"><i data-lucide="shield-check"></i> 素材工作台 · 服务器管理</div><h1>云端同步管理</h1><p>设置一个固定同步密码，让所有电脑共享同一份业务数据。</p></div>
     <button id="logout"><i data-lucide="log-out"></i>退出登录</button>
   </header>
   <p id="notice" role="status" aria-live="polite" hidden></p>
   <p id="error" role="alert" hidden></p>
   <p id="usage-warning" class="admin-warning" hidden>本次服务运行期间发生过统计写入异常，记录可能不完整。请检查服务器授权文件的写入权限。</p>
+  <section class="admin-panel" aria-labelledby="shared-title">
+    <div class="admin-list-heading"><h2 id="shared-title"><i data-lucide="lock-keyhole"></i>统一同步密码</h2><button id="refresh-shared"><i data-lucide="refresh-cw"></i>刷新状态</button></div>
+    <p id="shared-status" role="status">正在读取同步设置…</p>
+    <p id="shared-usage" class="admin-help"></p>
+    <label>客户端服务地址<input id="shared-url" readonly aria-label="客户端服务地址"></label>
+    <form id="shared-form" autocomplete="off">
+      <label>共享空间<input id="shared-workspace" value="default" pattern="[a-zA-Z0-9_\-]{1,64}" maxlength="64" required list="existing-workspaces" aria-describedby="shared-help"><datalist id="existing-workspaces"></datalist></label>
+      <label>固定同步密码<input id="shared-password" type="password" minlength="12" maxlength="256" pattern="[!-~]{12,256}" autocomplete="new-password" spellcheck="false" aria-describedby="shared-password-help"></label>
+      <label>再次输入密码<input id="shared-confirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" spellcheck="false"></label>
+      <div class="admin-row-actions"><button class="primary" id="save-shared" disabled>保存同步密码</button><button id="toggle-shared" type="button" hidden>停用同步</button></div>
+    </form>
+    <p id="shared-password-help" class="admin-help">密码须为12至256位英文字母、数字或符号，不含空格；与管理员登录密码分开。所有电脑在“云端同步”中填写同一个服务地址和此密码，输入一次后本机记住。</p>
+    <p id="shared-help" class="admin-help">首次设置选择现有业务数据所在的空间，设置后固定，改密码不会改变数据。不会自动合并其他空间。</p>
+    <p class="admin-warning">首次保存后，旧授权码不再用于连接。改密码后旧密码立即失效，各台电脑需要输入新密码；本地资料、共享业务数据和待同步队列保留。停用同步后本机仍可使用。</p>
+  </section>
+  <details id="legacy-management"><summary>旧版授权码管理（兼容）</summary>
   <section class="admin-summary" aria-label="授权统计">
     <div><span>已发放</span><strong id="total">—</strong></div>
     <div><span>已启用</span><strong id="enabled">—</strong></div>
@@ -28,7 +44,7 @@
     <h2 id="issue-title"><i data-lucide="key-round"></i>生成授权码</h2>
     <form id="issue-form">
       <label>客户备注<input id="grant-label" maxlength="128" placeholder="例如：客户一 · 办公电脑" autocomplete="off"></label>
-      <label>绑定工作空间<input id="grant-workspace" required pattern="[a-zA-Z0-9_-]{1,64}" maxlength="64" placeholder="例如：customer_001" autocomplete="off" aria-describedby="workspace-help"></label>
+      <label>绑定工作空间<input id="grant-workspace" required pattern="[a-zA-Z0-9_\-]{1,64}" maxlength="64" placeholder="例如：customer_001" autocomplete="off" aria-describedby="workspace-help"></label>
       <button class="primary" id="issue" type="submit"><i data-lucide="plus"></i>生成授权码</button>
     </form>
     <p id="workspace-help" class="admin-help">不同客户使用不同空间。同一客户多台电脑可绑定同一空间，共享该空间数据。工作空间只接受字母、数字、下划线和短横线。</p>
@@ -45,6 +61,7 @@
     <div id="grant-list" aria-live="polite"></div>
     <p id="list-count" class="admin-help"></p>
   </section>
+  </details>
 </main>
 <dialog id="issued-dialog" aria-labelledby="issued-title">
   <h2 id="issued-title">授权码已生成</h2>

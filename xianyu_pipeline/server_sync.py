@@ -40,7 +40,7 @@ class HTTPDataClient:
         if (not isinstance(value, dict) or value.get("protocol") != PROTOCOL_VERSION
                 or not isinstance(value.get("server_id"), str) or not value["server_id"]
                 or (self.workspace and "workspace" in value and value["workspace"] != self.workspace)):
-            raise ValueError("云端服务身份或授权空间不匹配")
+            raise ValueError("云端服务身份或共享空间不匹配")
         return value
 
     def exchange(self, payload):
@@ -556,8 +556,9 @@ class ServerSync:
             except Exception as exc:
                 # Do not echo HTTP URLs, authorization headers or user configuration.
                 if isinstance(exc, httpx.HTTPStatusError):
-                    message = {401: "云端授权码无效或已停用，请向管理员获取授权码",
-                               403: "云端授权码与工作空间不匹配，请核对授权空间"}.get(
+                    message = {401: "云端同步密码错误或同步已停用，请联系管理员",
+                               403: "云端共享空间不匹配，请核对连接设置",
+                               429: "同步密码错误次数过多，请稍后重试"}.get(
                                    exc.response.status_code, f"数据服务返回 HTTP {exc.response.status_code}")
                 elif isinstance(exc, httpx.TransportError):
                     message = "无法连接数据服务，变更已保留，稍后自动重试"

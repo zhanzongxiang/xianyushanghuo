@@ -16,6 +16,7 @@ import time
 
 from .data_protocol import DIGEST
 from .models import utc_now
+from .cloud_shared import PASSWORD_HASH, hash_sync_password
 
 
 def load_settings(path: Path) -> dict:
@@ -24,7 +25,13 @@ def load_settings(path: Path) -> dict:
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or not isinstance(value.get("grants"), dict):
         raise ValueError("Invalid cloud configuration")
-    for digest, grant in value["grants"].items():
+    shared = value.get("shared_sync")
+    if "shared_sync" in value and (not isinstance(shared, dict)
+            or not isinstance(shared.get("password_hash"), str)
+            or not re.fullmatch(PASSWORD_HASH, shared["password_hash"])):
+        raise ValueError("Invalid shared synchronization configuration")
+    records = list(value["grants"].items()) + ([("0" * 64, shared)] if shared is not None else [])
+    for digest, grant in records:
         if (not re.fullmatch(DIGEST, digest) or not isinstance(grant, dict)
                 or not isinstance(grant.get("workspace"), str)
                 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", grant["workspace"])
@@ -35,7 +42,7 @@ def load_settings(path: Path) -> dict:
         for field in ("request_count", "sync_count"):
             if field in grant and (type(grant[field]) is not int or grant[field] < 0):
                 raise ValueError("Invalid cloud usage counter")
-        for field in ("created_at", "first_used_at", "last_used_at", "last_sync_at"):
+        for field in ("created_at", "updated_at", "first_used_at", "last_used_at", "last_sync_at"):
             if field in grant:
                 timestamp = grant[field]
                 if (not isinstance(timestamp, str) or len(timestamp) > 64
@@ -156,10 +163,56 @@ class GrantStore:
         # a removed/revoked code must not be restored by an old configuration.
         return load_settings(self.path)["grants"]
 
+    def authorization(self):
+        return load_settings(self.path)
+
+    def shared_status(self):
+        state = self.authorization()
+        shared = state.get("shared_sync")
+        if shared is None:
+            spaces = sorted({g["workspace"] for g in state["grants"].values()})
+            return {"configured": False, "workspace": spaces[0] if len(spaces) == 1 else "default" if not spaces else "",
+                    "existing_workspaces": spaces, "enabled": False}
+        status = public_grant("shared", shared)
+        status.pop("id")
+        return {**status, "configured": True, "updated_at": shared.get("updated_at"),
+                "usage_warning": self.tracking_error.is_set()}
+
+    def configure_shared(self, *, password=None, workspace=None, enabled=None):
+        if enabled is not None and type(enabled) is not bool:
+            raise ValueError("启用状态必须是布尔值")
+        # Hash before acquiring the storage lock; concurrent updates still reload
+        # the final workspace under the lock and cannot change it after setup.
+        password_hash = hash_sync_password(password) if password is not None else None
+        def configure(value):
+            previous = value.get("shared_sync")
+            if previous is None and password_hash is None:
+                raise ValueError("请先设置同步密码")
+            if previous is not None:
+                target = previous["workspace"]
+                if workspace is not None and workspace != target:
+                    raise ValueError("共享空间已绑定，修改密码不会更换业务数据空间")
+            else:
+                spaces = {g["workspace"] for g in value["grants"].values()}
+                target = workspace if workspace is not None else next(iter(spaces)) if len(spaces) == 1 else "default" if not spaces else None
+                if target is None:
+                    raise ValueError("已有多个空间，请明确选择需要共享的原空间；不会自动合并数据")
+            validate_new_grant(target, "")
+            shared = dict(previous or {"workspace": target, "created_at": utc_now(), "enabled": True})
+            if password_hash is not None:
+                shared["password_hash"] = password_hash
+            if enabled is not None:
+                shared["enabled"] = enabled
+            shared["updated_at"] = utc_now()
+            value["shared_sync"] = shared
+        update_settings(self.path, configure)
+        return self.shared_status()
+
     def migrate(self):
         if self.path == self.settings_path:
             raise ValueError("请先在配置中指定独立的 grants_file")
-        contents = {"grants": load_settings(self.settings_path)["grants"]}
+        settings = load_settings(self.settings_path)
+        contents = {key: settings[key] for key in ("grants", "shared_sync") if key in settings}
         with settings_lock(self.path):
             if self.path.exists():
                 raise FileExistsError("授权文件已存在，拒绝覆盖")
@@ -178,6 +231,8 @@ class GrantStore:
         validate_new_grant(workspace, label)
         token = secrets.token_urlsafe(48)
         def add(value):
+            if "shared_sync" in value:
+                raise ValueError("已启用统一密码模式，无需再发放授权码")
             value["grants"][hashlib.sha256(token.encode()).hexdigest()] = {
                 "workspace": workspace, "label": label.strip(), "enabled": True, "created_at": utc_now(),
             }
@@ -223,11 +278,13 @@ class GrantStore:
         rows.sort(key=lambda g: (g["created_at"] or "", g["id"]), reverse=True)
         return {"grants": rows, "summary": summary, "usage_warning": self.tracking_error.is_set()}
 
-    def record_success(self, digest, *, sync=False):
+    def record_success(self, digest, *, sync=False, shared=False):
         def record(value):
-            grant = value["grants"].get(digest)
+            grant = value.get("shared_sync") if shared else value["grants"].get(digest)
             if grant is None or not grant["enabled"]:
                 return  # A concurrent deletion/revocation must never resurrect a grant.
+            if shared and hashlib.sha256(grant["password_hash"].encode()).hexdigest() != digest:
+                return  # A request accepted before password rotation cannot update its replacement.
             now = utc_now()
             grant.setdefault("first_used_at", now)
             grant["last_used_at"] = now

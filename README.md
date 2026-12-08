@@ -8,6 +8,7 @@
 
 | 版本 | 系统 | 安装包下载 | 大小 | 发布日期 | 发布说明 |
 | --- | --- | --- | --- | --- | --- |
+| v0.63.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.63.0/XianYuMaterialDesktop-Setup-0.63.0.exe) | 185.6 MiB | 2026-12-08 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.63.0) |
 | v0.62.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.62.0/XianYuMaterialDesktop-Setup-0.62.0.exe) | 185.6 MiB | 2026-12-06 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.62.0) |
 | v0.61.0 | Windows 64 位（x64） | [下载安装 EXE](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.61.0/XianYuMaterialDesktop-Setup-0.61.0.exe) | 185.6 MiB | 2026-12-05 | [查看说明](https://github.com/zhanzongxiang/xianyushanghuo/releases/tag/v0.61.0) |
 
@@ -20,21 +21,23 @@
 
 ## 本地运行与服务器数据
 
-v62 的“云端同步”默认关闭，填写管理员提供的 HTTPS 服务地址和授权码，
-验证成功后开启同步，工作空间由服务端授权自动填写。普通客户无需数据库密码或 SSH 密钥。
+v63 的“云端同步”使用一个固定密码，所有电脑共享同一份业务数据。
+默认本地运行，填写管理员提供的 HTTPS 服务地址和同步密码，验证成功后开启同步，
+共享空间由服务器自动填写。普通客户无需数据库密码或 SSH 密钥。
 数据库直连仍保留为高级兼容设置。可查看同步状态、待同步数量与冲突，并手动同步。
 启用后，频道、频道消息、扫描游标、下载上传记录、中文名称及预览图片写入远程数据库；
 ZIP/RAR、Telegram 会话、账号凭证、代理与磁盘路径保留本机，下载上传仍使用本机网络。
 本地 JSON 继续作为缓存，持久同步队列在断网和重启后补传；其他设备任务只读。
 两端同时修改同一记录时，设置页选择冲突采用服务器版本或保留本机版本。
-服务器需要部署 `cloud_gateway.py` 和 HTTPS 代理，复用现有 MySQL；授权码在服务器绑定客户空间，
-记录和图片按空间隔离。部署与发码步骤见 [云端同步说明](deploy/README.md)。
-服务端授权管理后台位于实际服务域名的 `/admin/`，独立管理员登录后可生成、搜索、启停和删除
-客户授权码，查看首次/最近使用及同步次数；完整码仅在生成时显示一次。
-服务器需先按部署说明初始化管理员凭证与独立授权存储，这项服务端管理功能无需更新 v62 客户端。
-生产 HTTPS 接口尚未部署验收，预填服务地址不代表服务可用；部署并发放授权码前请在本机使用。
+服务器需要部署 `cloud_gateway.py` 和 HTTPS 代理，复用现有 MySQL；固定密码绑定一个原业务空间，
+所有持有密码的电脑均可访问其中的记录与图片。部署步骤见 [云端同步说明](deploy/README.md)。
+后台位于实际服务域名的 `/admin/`，使用独立管理员账号登录，可设置、更换同步密码、启停同步，
+并查看共享空间的最近使用和同步次数。首次设置后原授权码失效，业务数据保留；
+更换密码后各电脑重新输入新密码，原服务/空间的离线队列继续使用。
+生产 HTTPS 接口尚未部署验收，预填服务地址不代表服务可用；部署并设置同步密码前请在本机使用。
+已发布 v62 仍使用旧界面与至少32位的输入限制，12至31位同步密码需要更新客户端。
 第一版仅同步业务数据，不提供云端执行队列；术语表和系统配置继续保留本机。
-Electron 桌面版提供独立 Windows 窗口，当前 v62 双击单个 EXE 安装，支持 GitHub 自动更新；
+Electron 桌面版提供独立 Windows 窗口，当前 v63 双击单个 EXE 安装，支持 GitHub 自动更新；
 旧便携版完整解压后运行 `XianYuMaterialDesktop.exe`。
 使用与构建说明见 [桌面版说明](desktop/README.md)，原方案见 [桌面版方案](docs/desktop-packaging-plan.md)。
 分发包使用空凭证配置，首次使用须在设置中配置账号及保存目录；无需另装 Python 或 Node.js。

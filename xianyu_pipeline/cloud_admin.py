@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .admin_auth import AdminAuth, hash_password
+from .admin_auth import AdminAuth, hash_password, verify_password
 from .cloud_grants import GrantStore, configured_path, load_settings, public_grant
 from .data_protocol import DIGEST
 
@@ -116,6 +116,20 @@ class CloudAdmin:
             if set(params) - {"q", "status"} or any(len(v) != 1 for v in params.values()):
                 raise ValueError("查询条件无效")
             handler.respond(200, self.store.listing(params.get("q", [""])[0], params.get("status", ["all"])[0]))
+        elif method == "GET" and path == "/admin/api/shared-sync":
+            handler.respond(200, self.store.shared_status())
+        elif method == "POST" and path == "/admin/api/shared-sync":
+            payload = self.body(handler)
+            if not payload or set(payload) - {"password", "workspace", "enabled"}:
+                raise ValueError("同步密码设置参数无效")
+            if ("password" in payload and not isinstance(payload["password"], str)
+                    or "workspace" in payload and not isinstance(payload["workspace"], str)
+                    or "enabled" in payload and type(payload["enabled"]) is not bool):
+                raise ValueError("同步密码设置参数类型无效")
+            if "password" in payload and verify_password(payload["password"], auth.password_hash):
+                handler.respond(400, {"message": "同步密码必须与管理员登录密码不同"})
+                return
+            handler.respond(200, self.store.configure_shared(**payload))
         elif method == "POST" and path == "/admin/api/grants":
             payload = self.body(handler)
             if set(payload) - {"workspace", "label"}:

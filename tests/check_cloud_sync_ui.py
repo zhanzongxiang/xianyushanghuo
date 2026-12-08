@@ -18,13 +18,13 @@ def check_view(page, fixture, origin, label, unique):
     assert page.locator("#data-db-fields").is_hidden()
     assert page.locator("#data-cloud-disconnect").is_hidden()
     page.locator("#data_server_url").fill("http://remote.example")
-    page.locator("#data_server_token").fill("fixture-cloud-code-" + "a" * 48)
+    page.locator("#data_server_token").fill("Fixture123!ab")
     page.locator("#data-cloud-connect").click()
     assert page.locator("#data_server_url").get_attribute("aria-invalid") == "true"
     page.locator("#data_server_url").fill("https://sync.example.com")
     fixture.cloud_fails = True
     page.locator("#data-cloud-connect").click()
-    page.wait_for_function("document.getElementById('data-db-check-result').textContent.includes('授权码无效')")
+    page.wait_for_function("document.getElementById('data-db-check-result').textContent.includes('同步密码错误')")
     assert not fixture.config.get("data_server_enabled")
     assert page.locator("#data_server_token").input_value() != "********"
     fixture.cloud_fails = False
@@ -57,7 +57,8 @@ def check_view(page, fixture, origin, label, unique):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
+    parser.add_argument("--executable", type=Path, help="Check the packaged client backend")
     args = parser.parse_args()
     if args.browser:
         ui.BROWSER = args.browser
-    ui.check(check_callback=check_view)
+    ui.check(args.executable, check_callback=check_view)

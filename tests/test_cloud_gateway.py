@@ -106,7 +106,7 @@ def test_cloud_connection_check_is_readonly_and_hides_authorization(app, gateway
     original.update(data_server_backend="http", data_server_url=gateway.url,
                     data_server_token=gateway.first, data_server_workspace="first")
     app.config_path.write_text(json.dumps(original), encoding="utf-8")
-    assert app.post("/api/data-check") == (200, {"message": "云端连接成功，授权空间已验证"})
+    assert app.post("/api/data-check") == (200, {"message": "云端连接成功，共享空间已验证"})
     with gateway.engine.connect() as db:
         assert db.exec_driver_sql("SELECT count(*) FROM xy_records").scalar_one() == 0
     original["data_server_workspace"] = "second"
@@ -131,7 +131,7 @@ def test_connect_verifies_code_before_saving_and_uses_authorized_workspace(app, 
     before_task = app.store.get(identity)
     before = app.config_path.read_bytes()
     status, result = app.post("/api/data-connect", {"url": gateway.url, "token": "x" * 48})
-    assert status == 400 and "授权码" in result["message"]
+    assert status == 400 and "同步密码" in result["message"]
     assert app.config_path.read_bytes() == before
     status, result = app.post("/api/data-connect", {"url": gateway.url, "token": gateway.first})
     assert status == 200 and result["workspace"] == "first"

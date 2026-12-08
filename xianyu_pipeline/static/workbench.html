@@ -286,14 +286,14 @@
         </nav>
         <form id="config-form" novalidate autocomplete="off">
           <fieldset id="config-fields" disabled>
-            <section id="settings-sec-db" class="form-section"><h2>云端同步</h2><p class="form-section-desc">默认在本机使用。填写管理员发放的授权码，验证成功后开启云端同步；下载和上传仍由本机执行。</p><div class="form-grid">
+            <section id="settings-sec-db" class="form-section"><h2>云端同步</h2><p class="form-section-desc">默认在本机使用。所有电脑填写同一个同步密码，连接后共享同一份业务数据；下载和上传仍由本机执行。</p><div class="form-grid">
               <details id="data-sync-advanced" class="wide"><summary>高级兼容设置</summary><label>同步方式<select id="data_server_backend"><option value="http">云端服务（推荐）</option><optgroup label="高级兼容选项"><option value="mysql">MySQL（高级兼容）</option><option value="postgresql">PostgreSQL（高级兼容）</option></optgroup></select></label></details>
               <label id="data-sync-toggle" class="toggle-field" hidden><span>启用数据库同步</span><input id="data_server_enabled" type="checkbox" role="switch"></label>
               <div id="data-http-fields" class="wide form-grid">
                 <label>服务地址<input id="data_server_url" type="url" placeholder="https://sync.example.com" aria-describedby="data-cloud-hint" autocomplete="off" spellcheck="false"></label>
-                <label>授权码<input id="data_server_token" type="password" aria-describedby="data-cloud-hint" autocomplete="new-password" spellcheck="false"></label>
-                <span id="data-cloud-hint" class="wide field-hint">授权码由管理员发放，留空保留已保存的授权码。远程服务须使用 HTTPS；本机服务可使用 HTTP。</span>
-                <div class="wide inline-actions sync-actions"><button id="data-cloud-connect" type="button"><i data-lucide="log-in"></i>验证授权并开启同步</button><button id="data-cloud-disconnect" type="button" hidden><i data-lucide="cloud-off"></i>关闭云端同步</button></div>
+                <label>同步密码<input id="data_server_token" type="password" aria-describedby="data-cloud-hint" autocomplete="new-password" spellcheck="false"></label>
+                <span id="data-cloud-hint" class="wide field-hint">同步密码由管理员统一设置，输入一次后本机记住；留空保留已保存的密码。远程服务须使用 HTTPS；本机服务可使用 HTTP。</span>
+                <div class="wide inline-actions sync-actions"><button id="data-cloud-connect" type="button"><i data-lucide="log-in"></i>连接并开启同步</button><button id="data-cloud-disconnect" type="button" hidden><i data-lucide="cloud-off"></i>关闭云端同步</button></div>
               </div>
               <div id="data-db-fields" class="wide form-grid" hidden>
                 <label>数据库地址<input id="data_server_db_host" type="text" placeholder="数据库 IP 或主机名" autocomplete="off" spellcheck="false"></label>
@@ -304,7 +304,7 @@
                 <label>连接加密<select id="data_server_db_tls"><option value="require">TLS 加密</option><option value="verify-full">TLS 加密并验证证书</option><option value="disable">本机 SSH 隧道</option></select></label>
                 <label class="wide">CA 证书路径（可选）<input id="data_server_db_ca" type="text" autocomplete="off" spellcheck="false"></label>
               </div>
-              <label><span id="data-workspace-label">工作空间（授权后自动填写）</span><input id="data_server_workspace" type="text" value="default" maxlength="64" autocomplete="off" spellcheck="false" readonly></label>
+              <label><span id="data-workspace-label">共享空间（连接后自动填写）</span><input id="data_server_workspace" type="text" value="default" maxlength="64" autocomplete="off" spellcheck="false" readonly></label>
               <label>同步间隔（秒）<input id="data_server_interval_seconds" type="number" min="5" max="300" step="1" value="10"></label>
               <output id="data-sync-status" class="wide field-hint" role="status">正在读取同步状态</output>
               <output id="data-db-check-result" class="wide field-hint" role="status" hidden></output>

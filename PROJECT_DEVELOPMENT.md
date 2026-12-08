@@ -100,7 +100,7 @@ flowchart TD
 | `xianyu_pipeline/runtime.py` | 日志轮转、浏览器路径验证、加解密后端识别和离线自检 |
 | `xianyu_pipeline/download_diagnostics.py` | 结构化诊断、分块计时、离线分析和 ZIP 导出 |
 | `xianyu_pipeline/admin_auth.py` | 可选单管理员登录、会话、限流和认证请求拦截 |
-| `xianyu_pipeline/cloud_gateway.py` / `cloud_admin.py` / `cloud_grants.py` | 客户 HTTPS 同步、独立管理员授权管理、摘要授权与使用记录存储 |
+| `xianyu_pipeline/cloud_gateway.py` / `cloud_admin.py` / `cloud_grants.py` / `cloud_shared.py` | 客户 HTTPS 同步、独立管理员同步管理、统一密码校验与使用记录存储 |
 | `xianyu_pipeline/pipeline.py` | 传统流水线素材复制、ZIP 展开、图片/交付分类、候选及 manifest |
 | `xianyu_pipeline/__init__.py` | 包入口说明 |
 | `xianyu_pipeline/static/workbench.html` | 7 页共享页面结构及 3 个原生对话框 |
@@ -856,3 +856,50 @@ Web API、便携包与桌面包检查62项通过、1项未配置真实浏览器�
 已检查桌面和窄屏截图；`node --check static/cloud_admin.js` 语法检查通过。
 测试出现Windows临时目录清理警告；未进行生产MySQL/HTTPS/nginx/systemd部署验收，
 未构建新客户端安装包、未运行全量pytest、未执行真实账号下载上传。
+
+
+## 24. 2026-12-08：一个固定同步密码、同一份业务数据
+
+本节替代第21/23节的新部署授权码流程。按当前需求，所有电脑使用同一个同步密码，
+共享同一份业务数据，无需客户账号或逐台发码。客户端仍默认离线，连接验证成功才开启同步。
+下载、上传、Telegram/夸克账号与磁盘路径仍保留本机；其他设备任务继续只读。
+
+`cloud_shared.py` 校验12至256位可见ASCII密码（无空格），随机16字节盐，
+scrypt N=16384/r=8/p=5；服务端仅存 `scrypt-sync$盐$哈希`。
+一次只执行一个昂贵校验，成功证明仅以密码摘要+当前哈希缓存5分钟、最多128条；
+60秒30次错误后返回429与Retry-After:60。每个服务进程共享失败预算，不信任代理转发IP。
+已成功验证的密码可继续使用；每请求重读当前哈希/启停，改密码和停用后旧凭证后续请求立即失效。
+已开始的业务请求不被中途取消。管理员会话与同步密码完全独立，网页和CLI拒绝复用管理员密码。
+
+`GrantStore` 在原独立 `grants_file` 中增加 `shared_sync`（workspace/password_hash/enabled、
+创建/更新时间及成功使用统计）。使用既有跨进程锁、fsync、临时文件原子替换；
+数据库配置与管理员凭证仍只读，不将任何真实密码写入模板/仓库/安装包。
+首次自动建议唯一旧空间，没有旧空间建议default，存在多个空间必须明确选择一个；不合并数据。
+首次绑定后空间固定，改密码不改空间，保留原记录、图片与计数。迁移外部状态文件也保留shared_sync。
+配置shared_sync后旧grants不再参与认证（包括停用统一同步时），发码接口及CLI拒绝继续发码；
+旧记录保留用于兼容历史管理，文件缺失/损坏不回退到旧授权。尚未切换的旧服务继续原授权逻辑。
+成功请求按当前密码哈希核对后记统计，并发改密/停用不会被旧请求恢复或覆盖。
+
+`/admin/` 改为同步管理页，主区设置/更换密码、固定空间、展示客户端服务地址、刷新使用状态、
+停用/启用同步。密码两次输入，失败保留输入，成功清空；刷新不覆盖未保存的密码或首次空间选择。
+旧授权管理仅在尚未配置统一密码时显示。沿用独立管理员Cookie、同源JSON POST和Host/Origin校验。
+新增 `GET /admin/api/shared-sync` 只返回公开状态/统计，不返回明文或哈希；
+`POST /admin/api/shared-sync` 只接受password/workspace/enabled，严格拒绝null/错误类型与未知字段。
+服务器CLI `--set-sync-password [--workspace 原空间]` 隐藏输入两次，不输出密码。
+
+客户端配置字段名 `data_server_token` 与本机连接接口 `{url, token}` 保留，校验下限32降为12。
+两个配置模板无需新增字段，仍为空密码且关闭同步。设置页、连接结果及后台断线错误统一使用“同步密码”。
+`ServerSync` 沿用服务+空间的同步目标，不以密码区分；更换密码保留设备ID、游标、离线待传和冲突。
+旧v62支持至少32位，统一密码设置为32至256位时可填原授权码框；12至31位需更新客户端。
+安装版构建升级为0.63.0/v63，保留用户配置迁移和空闲安装机制，不覆盖既有v62产物。
+
+本轮实际验证：相关Python测试192项通过、2项因缺少独立真实数据库/浏览器环境跳过；
+桌面宿主78项通过，JS语法与git diff检查通过。管理页/客户端设置在1360×880、390×844、320×720
+通过，检查桌面及窄屏截图；打包Python后台同样通过这三种尺寸的连接界面检查。
+两个实际打包客户端经真实回环HTTP/SQLite验证12位密码共享频道、改密后旧密码失效、离线编辑、
+重新连接补传并保留设备ID。安装分发检查1732个文件通过，实际Electron窗口、隔离渲染、配置保存、
+频道交互、导出/剪贴板/单实例/退出清理通过。安装器194628338字节，SHA512与latest.yml一致。
+首次Electron直连下载失败，按已有镜像配置完成构建；初次后台漏改断线提示，完成补正后用新后台目录
+重新构建，保留旧产物。最终安装输出 `outputs/XianYuMaterialDesktop_v63_installer/`。
+测试出现Windows临时目录清理警告；未运行全量pytest、生产MySQL、HTTPS/nginx/systemd部署验收、
+真实账号下载上传或另一台客户电脑自动升级。安装包与源码更新不会自动部署服务或设置生产密码。

@@ -171,9 +171,9 @@ class PipelineConfig:
             raise ValueError("数据库 CA 证书路径无效")
         self.data_server_url = validate_endpoint(self.data_server_url)
         if (not isinstance(self.data_server_token, str) or
-                (self.data_server_token and (not 32 <= len(self.data_server_token) <= 256
+                (self.data_server_token and (not 12 <= len(self.data_server_token) <= 256
                  or any(not 33 <= ord(char) <= 126 for char in self.data_server_token)))):
-            raise ValueError("授权码须为 32 至 256 位可见 ASCII 字符")
+            raise ValueError("同步密码须为 12 至 256 位英文字母、数字或符号，不含空格")
         if not isinstance(self.data_server_workspace, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.data_server_workspace):
             raise ValueError("工作空间须为 1 至 64 位字母、数字、下划线或连字符")
         if type(self.data_server_interval_seconds) is not int or not 5 <= self.data_server_interval_seconds <= 300:
@@ -181,7 +181,7 @@ class PipelineConfig:
         if self.data_server_enabled:
             if self.data_server_backend == "http":
                 if not self.data_server_url or not self.data_server_token:
-                    raise ValueError("启用服务器同步时必须填写数据服务地址和令牌")
+                    raise ValueError("启用服务器同步时必须填写数据服务地址和同步密码")
             else:
                 if not self.data_server_db_password:
                     raise ValueError("启用数据库存储时必须填写数据库密码")

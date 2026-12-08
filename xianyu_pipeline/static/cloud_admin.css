@@ -37,13 +37,17 @@
 .cloud-admin.admin-login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .cloud-admin.admin-login main { width: min(430px, 100%); padding: 28px; margin: 0; }
 #login-form { display: grid; gap: 18px; margin-top: 24px; }
+#shared-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+#shared-form .admin-row-actions { grid-column: 1 / -1; }
+#shared-status { color: var(--green-text); }
+#legacy-management > summary { color: var(--muted); cursor: pointer; margin-bottom: 20px; }
 .cloud-admin .empty-state { min-height: 200px; }
 @media (max-width: 760px) {
   .cloud-admin main { padding: 22px 16px; }
   .admin-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-summary > div { padding: 14px; }
   .admin-panel { padding: 18px; }
-  #issue-form { grid-template-columns: 1fr; }
+  #issue-form, #shared-form { grid-template-columns: 1fr; }
   .admin-grant { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 @media (max-width: 420px) {

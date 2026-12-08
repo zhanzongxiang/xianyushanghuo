@@ -1,0 +1,26 @@
+# Only the gateway's source and public assets may enter its build context.
+**
+!deploy/
+!deploy/Dockerfile
+!deploy/requirements-cloud.txt
+!deploy/cloud_healthcheck.py
+!xianyu_pipeline/
+!xianyu_pipeline/__init__.py
+!xianyu_pipeline/admin_auth.py
+!xianyu_pipeline/cloud_gateway.py
+!xianyu_pipeline/cloud_admin.py
+!xianyu_pipeline/cloud_grants.py
+!xianyu_pipeline/cloud_shared.py
+!xianyu_pipeline/database_storage.py
+!xianyu_pipeline/data_server.py
+!xianyu_pipeline/data_protocol.py
+!xianyu_pipeline/models.py
+!xianyu_pipeline/telegram_sources.py
+!xianyu_pipeline/static/
+!xianyu_pipeline/static/cloud_admin.html
+!xianyu_pipeline/static/cloud_admin_login.html
+!xianyu_pipeline/static/cloud_admin.css
+!xianyu_pipeline/static/cloud_admin.js
+!xianyu_pipeline/static/workbench.css
+!xianyu_pipeline/static/lucide.js
+!xianyu_pipeline/static/LUCIDE-LICENSE.txt

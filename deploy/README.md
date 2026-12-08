@@ -11,12 +11,76 @@
 
 服务器新增轻量 Python 数据接口与 HTTPS 反向代理。Telegram 登录、下载、压缩包校验、
 夸克上传及商品操作仍在客户电脑执行。服务器仅保存允许的业务字段及预览图片。
-本轮源码实现及部署模板不代表已完成生产部署，也不代表预填 IP 已有可用 HTTPS 证书。
+部署状态与实际验收见 [服务器状态](server-mysql-status.md)；仅更新源码或安装包不会部署服务器。
+
+## Docker 部署
+
+仓库提供 `deploy/Dockerfile`、专用构建白名单和 `deploy/compose.yaml`。
+仅打包 HTTPS 同步模块和管理页，不包含桌面下载上传、真实配置、数据或浏览器状态。
+在 Linux 服务器上运行，沿用已有 MySQL 与 HTTPS 代理，不创建或覆盖数据库容器。
+
+首次准备前确认原数据库空间、应用账号、代理网络与受信证书，备份数据库及已有服务配置。
+下面的默认配置适用于 MySQL 已发布到服务器 `127.0.0.1:3306`、nginx 可访问服务器回环地址的部署。
+容器使用 Linux host 网络访问这个现有私有端口，接口仍只监听 `127.0.0.1:8781`；不发布公网端口。
+
+```sh
+cd /opt/xianyu-cloud
+docker compose -f deploy/compose.yaml build
+sudo install -d -o root -g 10001 -m 750 /etc/xianyu-cloud
+sudo install -d -o 10001 -g 10001 -m 700 /var/lib/xianyu-cloud
+sudo install -o root -g 10001 -m 640 deploy/gateway.example.json /etc/xianyu-cloud/gateway.json
+sudoedit /etc/xianyu-cloud/gateway.json
+```
+
+只在首次部署且目标文件不存在时复制模板。填写现有数据库账号与密码、实际 `allowed_hosts`；
+`grants_file` 和管理员文件路径沿用模板。升级已有服务时保留原配置、外部状态及管理员凭证。
+运行进程为 UID/GID 10001，根文件系统只读、无额外 Linux capabilities；
+`/etc/xianyu-cloud` 整个目录只读挂载，`/var/lib/xianyu-cloud` 整个目录可写挂载，支持原子替换。
+
+首次管理员初始化需要单独的一次性容器写入配置目录；正式服务始终只读：
+
+```sh
+docker run --rm -it --user 0:0 --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  --mount type=bind,src=/etc/xianyu-cloud,dst=/etc/xianyu-cloud \
+  xianyu-cloud:local python -m xianyu_pipeline.cloud_gateway \
+  --config /etc/xianyu-cloud/gateway.json --init-admin admin
+sudo chown root:10001 /etc/xianyu-cloud/admin.json
+sudo chmod 640 /etc/xianyu-cloud/admin.json
+docker compose -f deploy/compose.yaml run --rm --no-deps gateway \
+  python -m xianyu_pipeline.cloud_gateway --config /etc/xianyu-cloud/gateway.json --migrate-grants
+docker compose -f deploy/compose.yaml run --rm --no-deps gateway \
+  python -m xianyu_pipeline.cloud_gateway --config /etc/xianyu-cloud/gateway.json \
+  --set-sync-password --workspace default
+docker compose -f deploy/compose.yaml up -d --no-build
+```
+
+上例 `default` 必须核对为原业务空间；初始化命令拒绝覆盖已有文件。密码隐藏输入两次，
+管理员密码和同步密码分别设置。已有状态文件时跳过初始化，只在需要改密码时执行对应命令。
+可在构建和启动时同时指定 `XIANYU_IMAGE_TAG`、`XIANYU_SOURCE_REVISION`，保留可回滚镜像。
+
+将 `cloud-nginx.conf` 合并到现有 HTTPS 配置并验证、重载。如果现有 nginx 在 Docker 桥接网络中，
+需先检查它的网络：将 `XIANYU_BIND_HOST` 设为其可访问的服务器专用网桥地址，
+代理 `proxy_pass` 指向该地址的8781端口；用宿主机防火墙限定仅代理容器访问。
+不得直接监听公网 `0.0.0.0:8781` 或把数据库的 TLS 校验取消来适配容器名。
+保持原站点、证书续期与 ACME 路由；容器代理不能使用自己的 `127.0.0.1` 连接宿主机服务。
+
+```sh
+docker compose -f deploy/compose.yaml ps
+docker compose -f deploy/compose.yaml logs --tail 50 gateway
+docker compose -f deploy/compose.yaml restart gateway
+```
+
+健康检查每30秒确认配置/授权状态可读、HTTP服务在线且无密码请求被拒绝，不需要保存明文密码，
+也不增加使用统计。它不等同数据库或公网 HTTPS 验收：部署后仍需从客户网络使用正确密码验证
+`/v1/health`、原空间同步读取、预览图片和管理后台，并核对重启后数据库身份/授权状态不变。
+日志最多保留3个5MiB文件，容器故障或服务器重启自动恢复（Docker自身须开机启动）。
+回滚时恢复上一个镜像及对应代理配置，不替换原数据库或回滚正在使用的授权状态文件。
 
 ## 服务端部署
 
-准备 Python 3.11+、现有 MySQL、独立域名和对应的受信 HTTPS 证书。
-域名和证书应由服务器管理员配置，客户无需安装自签 CA。
+准备 Python 3.11+、现有 MySQL，以及实际域名或IP地址对应的受信 HTTPS 证书。
+地址和证书应由服务器管理员配置，客户无需安装自签 CA。
 已有 MySQL 的 `xy_` 表直接复用，无需导出重建；部署前备份数据库。
 
 以下是**宿主机 nginx** 的示例。先将源码复制到 `/opt/xianyu-cloud`，再创建服务账号及虚拟环境：
@@ -181,5 +245,6 @@ v62 安装配置迁移仅处理项目旧默认 PostgreSQL 地址与本机 MySQL 
 ```
 
 离线测试使用独立 SQLite 模拟 SQL 存储及真实本地 HTTP，覆盖固定密码、旧授权兼容、空间约束、图片读写、
-两设备共享、离线补传、换密码、启停和权限验证。生产 MySQL、HTTPS 证书、代理限流、开机恢复及真实客户电脑仍需部署后验收。
+两设备共享、离线补传、换密码、启停和权限验证。这些离线脚本不替代生产部署验收；
+47.113.126.29的实际Docker/MySQL/HTTPS及重启验证、未验证事项见[服务器状态](server-mysql-status.md)。
 `XIANYU_TEST_DATABASE_URL` 只允许指向独立测试库；真实数据库测试会建表及清理临时工作空间。

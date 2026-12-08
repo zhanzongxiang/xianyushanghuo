@@ -1,0 +1,62 @@
+name: xianyu-cloud
+
+services:
+  gateway:
+    image: xianyu-cloud:${XIANYU_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SOURCE_REVISION: ${XIANYU_SOURCE_REVISION:-unknown}
+    container_name: xianyu-cloud-gateway
+    # Linux host networking preserves the existing loopback-only MySQL endpoint.
+    # No database port or gateway port is published by this project.
+    network_mode: host
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1.0
+    stop_grace_period: 40s
+    environment:
+      XIANYU_BIND_HOST: ${XIANYU_BIND_HOST:-127.0.0.1}
+    command:
+      - python
+      - -m
+      - xianyu_pipeline.cloud_gateway
+      - --config
+      - /etc/xianyu-cloud/gateway.json
+      - --host
+      - ${XIANYU_BIND_HOST:-127.0.0.1}
+      - --port
+      - "8781"
+    volumes:
+      - type: bind
+        source: /etc/xianyu-cloud
+        target: /etc/xianyu-cloud
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/xianyu-cloud
+        target: /var/lib/xianyu-cloud
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      test: [CMD, python, /app/deploy/cloud_healthcheck.py]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"

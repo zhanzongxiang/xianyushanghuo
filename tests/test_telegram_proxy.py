@@ -38,8 +38,14 @@ def run(router, coroutine):
     return asyncio.run_coroutine_threadsafe(coroutine, router.loop).result(timeout=5)
 
 
-def routes(router, monkeypatch, available):
+def routes(router, monkeypatch, available, latencies=None):
     opened, writers = [], []
+    check_route = router._check_route
+
+    async def measured_route(source):
+        result = await check_route(source)
+        result["elapsed_ms"] = (latencies or {"browser": 20, "local": 20})[source]
+        return result
 
     async def open_route(source, authority):
         opened.append((source, authority))
@@ -51,17 +57,21 @@ def routes(router, monkeypatch, available):
         return object(), writer
 
     monkeypatch.setattr(router, "_open_route", open_route)
+    monkeypatch.setattr(router, "_check_route", measured_route)
     monkeypatch.setattr(tp, "probe_telegram", AsyncMock())
     return opened, writers
 
 
-@pytest.mark.parametrize("browser,local,selected", [
-    (True, True, "browser"), (True, False, "browser"), (False, True, "local"),
+@pytest.mark.parametrize("browser,local,browser_ms,local_ms,selected", [
+    (True, True, 20, 100, "browser"), (True, True, 1234, 100, "local"),
+    (True, True, 20, 20, "browser"),
+    (True, False, 100, 1, "browser"), (False, True, 1, 100, "local"),
 ])
-def test_prefers_browser_and_shares_probes_across_concurrent_connections(
-    router, monkeypatch, browser, local, selected
+def test_prefers_lowest_healthy_latency_and_shares_probes_across_concurrent_connections(
+    router, monkeypatch, browser, local, browser_ms, local_ms, selected
 ):
-    opened, writers = routes(router, monkeypatch, {"browser": browser, "local": local})
+    opened, writers = routes(router, monkeypatch, {"browser": browser, "local": local},
+                            {"browser": browser_ms, "local": local_ms})
 
     async def check():
         streams = await asyncio.gather(*(router._connect("91.108.56.138:443") for _ in range(6)))
@@ -73,6 +83,9 @@ def test_prefers_browser_and_shares_probes_across_concurrent_connections(
             await tp._close(writer)
 
     run(router, check())
+    diagnostic = router.check()
+    assert diagnostic["selected"] == selected
+    assert "实测延迟最低" in diagnostic["message"]
 
 
 def test_both_unavailable_fail_without_connecting_directly(router, monkeypatch, caplog):
@@ -161,6 +174,46 @@ def test_periodic_health_checks_detect_both_channels_without_interrupting_stream
         assert router.selected == "browser" and not existing.closed
         await tp._close(existing)
         await tp._close(new)
+
+    run(router, check())
+
+
+def test_latency_changes_apply_to_new_connections_and_preserve_existing_streams(router, monkeypatch):
+    latencies = {"browser": 100, "local": 500}
+    routes(router, monkeypatch, {"browser": True, "local": True}, latencies)
+
+    async def check():
+        _, existing = await router._connect("91.108.56.138:443")
+        assert router.selected == "browser"
+        latencies.update(browser=600, local=100)
+        result = await router._probe()
+        assert result["selected"] == "local" and not existing.closed
+        _, replacement = await router._connect("91.108.56.138:443")
+        assert router.selected == "local" and not existing.closed
+        await tp._close(existing)
+        await tp._close(replacement)
+
+    run(router, check())
+
+
+def test_fastest_route_destination_failure_falls_back(router, monkeypatch):
+    opened, _ = routes(router, monkeypatch, {"browser": True, "local": True},
+                       {"browser": 100, "local": 20})
+    original = router._open_route
+
+    async def fail_dc(source, authority):
+        if source == "local" and authority == "91.108.56.138:443":
+            raise OSError("private-route-password")
+        return await original(source, authority)
+
+    monkeypatch.setattr(router, "_open_route", fail_dc)
+
+    async def check():
+        _, writer = await router._connect("91.108.56.138:443")
+        assert router.selected == "browser"
+        assert not router.health["local"]["connected"]
+        assert ("browser", "91.108.56.138:443") in opened
+        await tp._close(writer)
 
     run(router, check())
 

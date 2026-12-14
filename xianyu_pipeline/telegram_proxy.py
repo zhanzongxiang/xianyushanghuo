@@ -1,4 +1,4 @@
-"""A stable Telegram SOCKS entry point with browser-first automatic routing."""
+"""A stable Telegram SOCKS entry point with latency-based automatic routing."""
 from __future__ import annotations
 
 import atexit
@@ -101,9 +101,15 @@ class TelegramProxyBridge(GhelperBridge):
             await asyncio.sleep(HEALTH_INTERVAL)
             await self._refresh_health()
 
+    def _available_routes(self):
+        # A failed probe's short elapsed time must never make it the preferred route.
+        # Stable sorting retains browser priority only when measured times are equal.
+        return sorted((source for source in LABELS if self.health[source]["connected"]),
+                      key=lambda source: self.health[source]["elapsed_ms"])
+
     async def _connect(self, authority):
         await self._refresh_health()
-        available = [source for source in LABELS if self.health[source]["connected"]]
+        available = self._available_routes()
         if not available:
             self.error = "Telegram 浏览器与本地代理均不可用，请启用 Ghelper 线路或启动本地代理"
             raise GhelperProxyError(self.error)
@@ -129,8 +135,9 @@ class TelegramProxyBridge(GhelperBridge):
 
     async def _probe(self):
         await self._refresh_health(force=True)
-        selected = next((source for source in LABELS if self.health[source]["connected"]), "")
-        message = (f"优先使用{LABELS[selected]}" if selected else "浏览器与本地代理均不可用")
+        available = self._available_routes()
+        selected = available[0] if available else ""
+        message = (f"自动选择{LABELS[selected]}（实测延迟最低）" if selected else "浏览器与本地代理均不可用")
         return {"connected": bool(selected), "selected": selected, "message": message,
                 "routes": {key: dict(value) for key, value in self.health.items()},
                 "interval_seconds": HEALTH_INTERVAL}
@@ -164,7 +171,7 @@ def get_bridge(profile="", local_url="", *, create=True):
             bridge.close()
         bridge = TelegramProxyBridge(*key)
         _bridges[key] = bridge
-        logging.info("Telegram 自动代理已启用，本机转接端口=%d，优先浏览器 Ghelper", bridge.port)
+        logging.info("Telegram 自动代理已启用，本机转接端口=%d，按 Telegram 实测延迟选路", bridge.port)
         return bridge
 
 

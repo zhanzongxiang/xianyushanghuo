@@ -24,6 +24,7 @@ def check_view(page, fixture, origin, label, unique):
     assert not calls and page.locator("#ghelper-fields").is_visible()
     assert page.locator("#telegram_proxy_mode").count() == 0
     assert page.locator("#telegram-manual-proxy-field").is_visible()
+    assert "延迟最低优先" in page.locator("#ghelper-status").inner_text()
     page.locator("#ghelper-check").click()
     page.wait_for_timeout(100)
     assert held and page.locator("#ghelper-check").is_disabled()
@@ -35,11 +36,11 @@ def check_view(page, fixture, origin, label, unique):
     page.locator("#ghelper-check").click()
     page.wait_for_timeout(100)
     assert held
-    held.pop().fulfill(json={"connected": True, "selected": "browser", "message": "优先使用浏览器 Ghelper",
+    held.pop().fulfill(json={"connected": True, "selected": "local", "message": "自动选择本地代理（实测延迟最低）",
                             "routes": {"browser": {"connected": True, "elapsed_ms": 1234},
                                        "local": {"connected": True, "elapsed_ms": 100}}})
     page.wait_for_function("!document.getElementById('ghelper-check').disabled")
-    assert "优先使用浏览器" in page.locator("#ghelper-status").inner_text()
+    assert "自动选择本地代理（实测延迟最低）" in page.locator("#ghelper-status").inner_text()
     assert "本地：可用" in page.locator("#ghelper-status").inner_text()
     page.screenshot(path=str(harness.ARTIFACTS / f"ghelper-{label}-{unique}.png"))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -65,11 +66,11 @@ def check_view(page, fixture, origin, label, unique):
     page.locator("#ghelper-check").click()
     page.wait_for_timeout(100)
     assert held
-    held.pop().fulfill(json={"connected": True, "selected": "local", "message": "优先使用本地代理",
+    held.pop().fulfill(json={"connected": True, "selected": "local", "message": "自动选择本地代理（实测延迟最低）",
                             "routes": {"browser": {"connected": False, "message": "未启用"},
                                        "local": {"connected": True, "elapsed_ms": 100}}})
     page.wait_for_function("!document.getElementById('ghelper-check').disabled")
-    assert "优先使用本地代理" in page.locator("#ghelper-status").inner_text()
+    assert "自动选择本地代理" in page.locator("#ghelper-status").inner_text()
     page.locator("#telegram_api_proxy_url").fill("socks5://127.0.0.1:7890")
     assert page.locator("#telegram_api_proxy_url").input_value().endswith(":7890")
     assert all(path == "/api/config" for path, _ in fixture.posts)

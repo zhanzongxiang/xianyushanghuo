@@ -932,3 +932,35 @@ Linux host网络复用现有127.0.0.1:3306 MySQL，不新建数据库或改动�
 本机Windows同范围首轮106通过、1跳过、并发授权文件锁初始化1项偶发PermissionError，单独重跑该项通过；
 生产容器使用Linux文件锁，本轮未修改同步业务实现或客户端。
 未进行整机重启、下一次证书实际续期、真实账号下载上传或另一台客户电脑同步验收。
+
+## 26. 2026-12-14：按 Telegram 实测延迟自动选路
+
+`telegram_proxy.py` 将浏览器固定优先改为在握手验证通过的浏览器 Ghelper 与本地代理之间，
+按 `elapsed_ms` 升序选择；延迟相同保留浏览器优先，失败探测不参与排序。
+设置页检测结果与实际连接复用同一排序逻辑，文案显示“延迟最低优先”。
+延迟包含代理建连和 Telegram 协议握手，不是 ping 或文件下载带宽。
+沿用15秒健康检查、并发探测合并、连接失败回退与稳定本机SOCKS入口；
+新连接/重连使用最新排序，已有下载和媒体连接不会因测速被断开。
+
+本地代理只提供单个出口，FlClash内部节点选择仍由其 `url-test` 等策略组管理；
+本次不新增代理管理接口或配置字段，不修改本机订阅、代理模式或节点设置。
+
+实际验证：`test_telegram_proxy.py`、`test_ghelper_proxy.py`、`test_download_benchmark.py`
+合计85项通过；出现204条Windows临时目录清理警告。`check_ghelper_proxy_ui.py`
+桌面、手机、320px窄屏检查通过，并检查桌面和窄屏截图；`git diff --check`通过。
+未进行真实Telegram下载/上传、FlClash节点切换、安装包构建或客户端自动更新。
+
+### v64安装分发
+
+桌面版本及锁文件升级为0.64.0；`build_desktop.ps1`、`desktop/build-installer.cjs`
+使用新v64后台和安装输出目录，保留所有旧产物。安装器为
+`outputs/XianYuMaterialDesktop_v64_installer/XianYuMaterialDesktop-Setup-0.64.0.exe`，
+194627573字节（185.6 MiB），同时生成`.blockmap`与`latest.yml`。
+更新元数据中的版本、文件名、大小与两处SHA512均与安装器一致。
+
+本轮安装分发实际验证：分发/配置迁移/桌面后台相关Python测试58项通过，
+桌面宿主测试78项通过；Python环境出现205条Windows临时目录清理警告。
+新后台EXE的TDLib自检通过；打包后台在1360×880、390×844、320×720的代理界面检查通过，
+并检查桌面及窄屏截图。安装分发1732个文件通过空凭证与白名单检查；
+实际打包Electron窗口、隔离渲染、配置保存、频道操作、导出、剪贴板、单实例、退出清理通过。
+未执行真实Telegram下载上传、另一台电脑安装或原用户环境的自动安装。

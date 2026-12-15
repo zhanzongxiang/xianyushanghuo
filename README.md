@@ -4,10 +4,10 @@ Windows 本地素材工作台：从 Telegram 频道读取 ZIP/RAR，下载并校
 
 ## 当前交付
 
-- **Windows 安装版：v0.64.0**。Telegram 代理支持浏览器 Ghelper 与本地代理并行检测，按 Telegram 实测握手延迟自动选择可用线路。
+- **Windows 安装版：v0.65.0**。Telegram 代理支持浏览器 Ghelper 与本地代理并行检测，按 Telegram 实测握手延迟自动选择可用线路。
 - **云端同步：固定同步密码 + 一个共享业务空间**。客户默认离线运行，连接成功后同步业务记录和预览图片；下载、Telegram 登录、夸克上传仍在客户电脑执行。
 - **服务器：Docker 网关 + 现有 MySQL**。服务器保存数据库和同步密码哈希，不向客户分发数据库密码或 SSH 密钥。
-- 当前源码还包含更详细的代理失败诊断和首次 Telegram 登录提示修复；这些修复已通过源码测试，但尚未重新构建新的安装包。使用 v0.64.0 安装版时，遇到代理问题应先按本文的排查步骤处理。
+- v0.65.0 包含更详细的代理失败诊断和首次 Telegram 登录提示修复；遇到代理问题时可按本文的排查步骤处理。
 
 已知边界：不支持闲鱼自动发布、持续后台监听、跨引擎断点续传、多用户权限管理或云端代替客户电脑执行 Telegram/夸克任务。
 
@@ -15,7 +15,7 @@ Windows 本地素材工作台：从 Telegram 频道读取 ZIP/RAR，下载并校
 
 | 版本 | 适用系统 | 下载 |
 | --- | --- | --- |
-| v0.64.0 | Windows 10/11 64 位 | [下载安装程序](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.64.0/XianYuMaterialDesktop-Setup-0.64.0.exe) |
+| v0.65.0 | Windows 10/11 64 位 | [下载安装程序](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.65.0/XianYuMaterialDesktop-Setup-0.65.0.exe) |
 
 - 双击安装程序，按向导选择目录；不需要另装 Python、Node.js 或 Electron。
 - 首次启动可全新开始，也可以导入旧版 `test.local.json`。导入会保留旧素材目录和历史记录。
@@ -114,12 +114,12 @@ RAR 校验需要 7-Zip/UnRAR；夸克网页上传需要可用的 Chromium/Chrome
 .\build_desktop.ps1
 ```
 
-脚本会先构建 Python 后台，再运行桌面测试和安装包验收，输出目录为 `outputs/XianYuMaterialDesktop_v64_installer/`；同名产物不会覆盖。发布时同时提供 EXE、`.blockmap` 和 `latest.yml`。
+脚本会先构建 Python 后台，再运行桌面测试和安装包验收，输出目录为 `outputs/XianYuMaterialDesktop_v65_installer/`；同名产物不会覆盖。发布时同时提供 EXE、`.blockmap` 和 `latest.yml`。
 
 构建完整目录式便携版：
 
 ```powershell
-.\build_portable.ps1 -Name XianYuMaterialPipeline_v64
+.\build_portable.ps1 -Name XianYuMaterialPipeline_v65
 ```
 
 便携包必须整体保留，使用其中的 `start_ui.cmd` 启动。构建和分发白名单会拒绝真实配置、账号 session、Cookie、浏览器 profile、日志和业务数据进入产物。
@@ -132,7 +132,7 @@ RAR 校验需要 7-Zip/UnRAR；夸克网页上传需要可用的 Chromium/Chrome
 - `check_ghelper_proxy_ui.py`、`check_telegram_login_ui.py` 通过；`git diff --check` 通过。
 - 实际本机曾确认 FlClash 进程存在但默认端口未监听，Ghelper 节点返回 HTTP 400；因此两条线路均不可用时，首次登录失败是网络条件导致，不是单纯界面误报。
 
-本次只重写文档并提交源码改动，未重新构建 v0.64.0 安装包；也未宣称在可用 Telegram 节点下完成真实下载、夸克上传或另一台客户电脑安装验收。安装版仍以公开 Release 中的 v0.64.0 为准。
+本次更新目标为 v0.65.0，包含代理失败诊断和首次 Telegram 登录提示修复。真实 Telegram 下载、夸克上传和另一台客户电脑安装验收仍需以本次发布说明为准。
 
 ## 项目文档
 

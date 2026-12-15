@@ -321,6 +321,11 @@ class TelethonTelegramAdapter:
             self.proxy = proxy_for_ghelper(self.ghelper_profile)
 
     def _check_proxy(self) -> None:
+        if self.proxy_mode == "auto":
+            from .telegram_proxy import get_bridge
+            # Check the selected route before Telethon turns a bridge failure into
+            # a generic connection exception. TDLib has its own status reporting.
+            get_bridge(self.ghelper_profile, self.proxy_url).ensure_available()
         self._prepare_proxy()
         if self.proxy and self.proxy["addr"] in {"127.0.0.1", "localhost", "::1"}:
             try:

@@ -253,6 +253,33 @@ def test_https_connect_validates_tls_sni_fallback_and_reloads_route(tmp_path, mo
     assert all(value not in caplog.text for value in ("node.example", "failed.example", "private account", "wrong-name.example"))
 
 
+@pytest.mark.parametrize("header,message", [
+    (b"HTTP/1.1 400 private-account-secret\r\nPrivate: private-account-secret\r\n\r\n", "HTTP 400"),
+    (b"HTTP/1.1 407 private-account-secret\r\n\r\n", "HTTP 407"),
+    (b"private-account-secret\r\n\r\n", "未返回有效 HTTP CONNECT 响应"),
+])
+def test_https_connect_rejection_reports_only_status_and_closes_stream(tmp_path, monkeypatch, header, message):
+    folder = profile(tmp_path / "profile", 'var proxy="HTTPS private-account.example:443";')
+    closed = []
+    writer = SimpleNamespace(write=lambda data: None, drain=AsyncMock(), close=lambda: closed.append(True))
+    instance = object.__new__(gp.GhelperBridge)
+    instance.profile = folder
+    instance.loop = SimpleNamespace(getaddrinfo=AsyncMock(return_value=[
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))]))
+
+    async def check():
+        reader = asyncio.StreamReader()
+        reader.feed_data(header)
+        monkeypatch.setattr(gp.asyncio, "open_connection", AsyncMock(return_value=(reader, writer)))
+        return await instance._connect("149.154.167.51:443")
+
+    with pytest.raises(gp.GhelperProxyError) as error:
+        asyncio.run(check())
+    assert message in str(error.value) and "未回退直连" in str(error.value)
+    assert "private-account" not in str(error.value)
+    assert closed == [True]
+
+
 def test_status_does_not_start_bridge_or_tdlib(tmp_path, monkeypatch):
     monkeypatch.setattr(gp, "_bridges", {})
     monkeypatch.setattr(telegram_proxy, "_bridges", {})

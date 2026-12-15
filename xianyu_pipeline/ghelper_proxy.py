@@ -255,6 +255,7 @@ class GhelperBridge:
         route = await asyncio.to_thread(_profile_route, self.profile)
         context = ssl.create_default_context()
         context.set_alpn_protocols(["http/1.1"])
+        failure = "无法连接 HTTPS 节点"
         for index, (host, port) in enumerate(route.endpoints):
             writer = None
             try:
@@ -270,12 +271,32 @@ class GhelperBridge:
                     await writer.drain()
                     header = await reader.readuntil(b"\r\n\r\n")
                     status = re.match(rb"HTTP/1\.[01] ([0-9]{3})(?: |\r)", header)
-                    if not status or status[1] != b"200":
-                        raise GhelperProxyError("Ghelper HTTPS 节点拒绝转接")
+                    if not status:
+                        raise GhelperProxyError("Ghelper HTTPS 节点未返回有效 HTTP CONNECT 响应")
+                    if status[1] != b"200":
+                        raise GhelperProxyError(f"Ghelper HTTPS 节点拒绝转接（HTTP {int(status[1])}）")
                 self.error = ""
                 return reader, writer
             except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError,
-                    asyncio.LimitOverrunError, GhelperProxyError):
+                    asyncio.LimitOverrunError, GhelperProxyError) as exc:
+                # Only our own fixed messages and the numeric HTTP status are safe to show.
+                # TLS, DNS and socket errors may include private node names or credentials.
+                if isinstance(exc, GhelperProxyError):
+                    failure = str(exc)
+                elif isinstance(exc, TimeoutError):
+                    failure = "连接 HTTPS 节点超时"
+                elif isinstance(exc, ssl.SSLError):
+                    failure = "HTTPS 节点 TLS 握手或证书校验失败"
+                elif isinstance(exc, socket.gaierror):
+                    failure = "HTTPS 节点域名解析失败"
+                elif isinstance(exc, asyncio.IncompleteReadError):
+                    failure = "HTTPS 节点提前关闭 HTTP CONNECT 连接"
+                elif isinstance(exc, asyncio.LimitOverrunError):
+                    failure = "HTTPS 节点 HTTP CONNECT 响应过大"
+                elif isinstance(exc, ValueError):
+                    failure = "HTTPS 节点配置无效"
+                else:
+                    failure = "无法连接 HTTPS 节点"
                 if writer:
                     writer.close()
                 logging.warning("Ghelper Telegram 线路 %d 连接失败，尝试后续线路", index + 1)
@@ -283,7 +304,7 @@ class GhelperBridge:
                 if writer:
                     writer.close()
                 raise
-        raise GhelperProxyError("Ghelper HTTPS 线路均无法连接，请在插件中切换线路后重试；未回退直连")
+        raise GhelperProxyError(f"Ghelper HTTPS 线路均无法连接：{failure}；请在插件中切换线路后重试；未回退直连")
 
     async def _handshake(self, reader, writer):
         version, count = await reader.readexactly(2)

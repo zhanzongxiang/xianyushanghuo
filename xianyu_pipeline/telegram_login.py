@@ -19,6 +19,19 @@ class TelegramLoginBusy(RuntimeError):
     pass
 
 
+def _automatic_proxy_error(adapter) -> str:
+    """Return a safe route error recorded while Telethon was connecting."""
+    if adapter is None or getattr(adapter, "proxy_mode", "") != "auto":
+        return ""
+    try:
+        from .telegram_proxy import get_bridge
+        bridge = get_bridge(getattr(adapter, "ghelper_profile", ""),
+                            getattr(adapter, "proxy_url", ""), create=False)
+    except (RuntimeError, ValueError):
+        return ""
+    return str(getattr(bridge, "error", "") or "") if bridge else ""
+
+
 class TelegramLogin:
     def __init__(self):
         self.lock = threading.RLock()
@@ -132,8 +145,10 @@ class TelegramLogin:
 
     async def _run(self, adapter_factory, method):
         from telethon import errors
+        from .ghelper_proxy import GhelperProxyError
 
         client = None
+        adapter = None
         result, error = "failed", "Telegram 登录未完成，请重试"
         with self.lock:
             self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
@@ -165,12 +180,15 @@ class TelegramLogin:
             error = f"Telegram 请求过于频繁，请等待 {exc.seconds} 秒后重试"
         except errors.PhoneNumberUnoccupiedError:
             error = "请先在 Telegram 官方客户端注册账号，再登录本系统"
+        except GhelperProxyError as exc:
+            error = str(exc)
         except (ConnectionError, OSError):
-            error = "Telegram 连接失败，请检查浏览器代理或本地代理后重试"
+            error = _automatic_proxy_error(adapter) or "Telegram 连接失败，请检查浏览器代理或本地代理后重试"
         except Exception as exc:
             # RPC errors can contain submitted credentials. Log only their type.
             logging.warning("Telegram 页面登录失败，错误类型=%s", type(exc).__name__)
-            error = "Telegram 登录失败，请检查 API 配置、代理和账号状态后重试"
+            error = (_automatic_proxy_error(adapter)
+                     or "Telegram 登录失败，请检查 API 配置、代理和账号状态后重试")
         finally:
             with self.lock:
                 self.data.update(state="closing" if result != "ready" else "finishing", auth_pending=False)

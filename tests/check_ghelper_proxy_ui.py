@@ -73,6 +73,21 @@ def check_view(page, fixture, origin, label, unique):
     assert "自动选择本地代理" in page.locator("#ghelper-status").inner_text()
     page.locator("#telegram_api_proxy_url").fill("socks5://127.0.0.1:7890")
     assert page.locator("#telegram_api_proxy_url").input_value().endswith(":7890")
+    page.locator("#ghelper-check").click()
+    page.wait_for_timeout(100)
+    assert held
+    held.pop().fulfill(json={"connected": False, "selected": "", "message": "浏览器与本地代理均不可用",
+                            "routes": {"browser": {"connected": False, "stage": "proxy_connect",
+                                                   "message": "Ghelper HTTPS 节点拒绝转接（HTTP 400）"},
+                                       "local": {"connected": False, "stage": "proxy_connect",
+                                                 "message": "无法连接本地代理 127.0.0.1:7890，请在 FlClash 中启用服务并确认端口"}}})
+    page.wait_for_function("!document.getElementById('ghelper-check').disabled")
+    status = page.locator("#ghelper-status").inner_text()
+    assert "HTTP 400" in status and "127.0.0.1:7890" in status
+    assert "FlClash" in status
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("#ghelper-fields").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    page.screenshot(path=str(harness.ARTIFACTS / f"ghelper-errors-{label}-{unique}.png"))
     assert all(path == "/api/config" for path, _ in fixture.posts)
     assert not errors, errors
     print(f"{label}: automatic routing, both channels, retry, save/reload, stale results and layout PASS")

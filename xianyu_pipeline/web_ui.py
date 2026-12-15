@@ -838,7 +838,11 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         from .tdlib_client import client_for_config, runtime_status
                         if not runtime_status()["available"]:
                             raise RuntimeError("未安装 TDLib，请先安装 requirements.txt")
-                        api_adapter(config)._check_proxy()
+                        # TDLib reports automatic-route failures through its own
+                        # status object; the Telethon preflight would duplicate
+                        # the route probe before TDLib has initialized.
+                        if config.telegram_proxy_mode != "auto":
+                            api_adapter(config)._check_proxy()
                         if path == "/api/tdlib/login":
                             if set(arguments) - {"method"}:
                                 raise ValueError("TDLib 登录参数无效")

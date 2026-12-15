@@ -309,6 +309,18 @@ def test_failure_releases_session_and_redacts_error(login, caplog, exception):
     assert "PRIVATE" not in json.dumps(state) + caplog.text
 
 
+def test_proxy_preflight_failure_is_shown_during_first_login(login, monkeypatch):
+    login.client.connect_error = ConnectionError("PRIVATE-CONNECTION")
+    bridge = SimpleNamespace(error=(
+        "Telegram 浏览器与本地代理均不可用：浏览器 Ghelper：HTTP 400；"
+        "本地代理：127.0.0.1:7890 未监听"))
+    monkeypatch.setattr(telegram_login, "_automatic_proxy_error", lambda adapter: bridge.error)
+    login.start()
+    state = login.state("failed")
+    assert "浏览器与本地代理均不可用" in state["error"]
+    assert "127.0.0.1:7890" in state["error"]
+
+
 @pytest.mark.parametrize("method", [None, [], {}, 1, True, "browser"])
 def test_invalid_login_method_does_not_start_client(login, method):
     with pytest.raises(ValueError):

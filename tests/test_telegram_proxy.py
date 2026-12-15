@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from python_socks import ProxyConnectionError, ProxyError
 
 from xianyu_pipeline import telegram_proxy as tp, tdlib_client
 from xianyu_pipeline.adapters import TelethonTelegramAdapter
@@ -98,6 +99,55 @@ def test_both_unavailable_fail_without_connecting_directly(router, monkeypatch, 
     assert not result["connected"] and result["selected"] == ""
     assert not result["routes"]["browser"]["connected"]
     assert not result["routes"]["local"]["connected"]
+
+
+def test_preflight_reports_cached_route_failures_before_telethon_connects(router, monkeypatch):
+    routes(router, monkeypatch, {"browser": False, "local": False})
+    with pytest.raises(tp.GhelperProxyError) as error:
+        router.ensure_available()
+    message = str(error.value)
+    assert "浏览器 Ghelper" in message and "本地代理" in message
+    assert "Telegram 协议握手失败" not in message
+
+
+@pytest.mark.parametrize("source,error,message", [
+    ("local", ProxyConnectionError("private-node:private-password"), "127.0.0.1:7890"),
+    ("local", ProxyError("private-node:private-password"), "本地代理拒绝连接 Telegram"),
+    ("local", TimeoutError("private-node:private-password"), "代理连接超时"),
+    ("local", OSError("private-node:private-password"), "本地代理连接失败"),
+    ("browser", OSError("private-node:private-password"), "Ghelper 代理连接失败"),
+    ("browser", tp.GhelperProxyError("检测到多个 Ghelper 配置，请明确填写要使用的浏览器用户配置目录"),
+     "检测到多个 Ghelper 配置"),
+    ("browser", tp.GhelperProxyError("Ghelper 插件已停用，请先在浏览器中启用"), "Ghelper 插件已停用"),
+])
+def test_proxy_connect_failure_is_specific_and_redacts_upstream_details(
+    router, monkeypatch, source, error, message
+):
+    monkeypatch.setattr(router, "_open_route", AsyncMock(side_effect=error))
+    probe = AsyncMock()
+    monkeypatch.setattr(tp, "probe_telegram", probe)
+    result = run(router, router._check_route(source))
+    assert not result["connected"] and result["stage"] == "proxy_connect"
+    assert message in result["message"]
+    assert "private-" not in str(result)
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize("error,message", [
+    (TimeoutError("private-node:private-password"), "Telegram 协议握手超时"),
+    (asyncio.IncompleteReadError(b"private-node:private-password", 40), "Telegram 协议响应中断"),
+    (tp.GhelperProxyError("Telegram 协议握手校验失败"), "Telegram 协议握手校验失败"),
+])
+def test_telegram_handshake_failure_is_separate_from_proxy_failure_and_closes_stream(
+    router, monkeypatch, error, message
+):
+    writer = Writer()
+    monkeypatch.setattr(router, "_open_route", AsyncMock(return_value=(object(), writer)))
+    monkeypatch.setattr(tp, "probe_telegram", AsyncMock(side_effect=error))
+    result = run(router, router._check_route("local"))
+    assert not result["connected"] and result["stage"] == "telegram_handshake"
+    assert message in result["message"] and "private-" not in str(result)
+    assert writer.closed
 
 
 def test_live_destination_failure_falls_back_and_next_probe_can_restore_browser(router, monkeypatch):

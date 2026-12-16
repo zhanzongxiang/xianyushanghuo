@@ -1175,7 +1175,7 @@
     const initial = Array.from(String(row?.name || row?.title || row?.username || "").trim())[0] || "";
     const url = String(row?.avatar_url || "");
     const source = /^\/api\/channel-avatar\/[0-9]+(?:\?[^#]*)?$/.test(url) && !state.failedAvatars.has(url) ? url : "";
-    return `<span aria-hidden="true">${initial ? escape(initial.toLocaleUpperCase()) : icon("radio-tower")}</span>${source ? `<img src="${escape(source)}" alt="" loading="lazy">` : ""}`;
+    return `<span aria-hidden="true">${initial ? escape(initial.toLocaleUpperCase()) : icon("radio-tower")}</span>${source ? `<img src="${escape(source)}" alt="" decoding="async">` : ""}`;
   }
 
   function filteredChannelOptions() {
@@ -2814,8 +2814,10 @@
   });
   document.addEventListener("error", (event) => {
     if (event.target instanceof HTMLImageElement && event.target.closest(".channel-avatar")) {
-      state.failedAvatars.add(event.target.getAttribute("src"));
+      const source = event.target.getAttribute("src");
+      if (source) state.failedAvatars.add(source);
       renderChannelSwitcher();
+      renderSidebarSources();
       if (state.view === "channels" || (state.view === "messages" && state.channelManagerOpen)) renderChannels();
     }
   }, true);

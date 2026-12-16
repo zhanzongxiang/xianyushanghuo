@@ -104,6 +104,23 @@ def test_joined_scan_reuses_unchanged_avatar_and_refreshes_changed_photo(tmp_pat
     assert client.downloaded == [1, 1]
 
 
+def test_joined_scan_keeps_cached_avatar_when_refresh_fails(tmp_path, monkeypatch):
+    data = [dialog(1)]
+    telegram, client = adapter(tmp_path, monkeypatch, data)
+    root = tmp_path / ".channel-avatars"
+    first = telegram.list_joined_channels(avatar_dir=root)
+    assert first[0]["avatar_url"] == "/api/channel-avatar/1?v=1"
+    data[0].entity.photo.photo_id = 999
+
+    async def fail(*args, **kwargs):
+        raise OSError("temporary avatar failure")
+
+    monkeypatch.setattr(client, "download_profile_photo", fail)
+    latest = telegram.list_joined_channels(avatar_dir=root)
+    assert latest[0]["avatar_url"] == "/api/channel-avatar/1?v=1"
+    assert (root / "1.jpg").is_file()
+
+
 def test_joined_scan_avatar_timeout_is_best_effort(tmp_path, monkeypatch):
     telegram, client = adapter(tmp_path, monkeypatch, [dialog(1)])
     cancelled = []

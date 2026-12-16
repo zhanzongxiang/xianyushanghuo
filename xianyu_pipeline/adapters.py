@@ -419,6 +419,7 @@ class TelethonTelegramAdapter:
                     "id": identity, "title": title or username or str(identity),
                     "username": username, "key": key, "target": url or key,
                     "url": url, "public": bool(username), "avatar_url": "",
+                    "avatar_present": bool(getattr(entity, "photo", None)),
                     "verified": bool(getattr(entity, "verified", False)),
                     "scam": bool(getattr(entity, "scam", False)),
                     "fake": bool(getattr(entity, "fake", False)),
@@ -449,6 +450,14 @@ class TelethonTelegramAdapter:
                     metadata = root / f"{row['id']}.json"
                     version = int(getattr(entity.photo, "photo_id", 0) or 0)
                     avatar_url = f"/api/channel-avatar/{row['id']}?v={version}"
+                    # Keep a previously downloaded avatar visible while a refresh
+                    # is temporarily unavailable. The next scan will retry it.
+                    try:
+                        cached_version = int(json.loads(metadata.read_text(encoding="utf-8")).get("photo_id", 0) or 0)
+                        if cached_version > 0 and image_type(destination) == "image/jpeg":
+                            row["avatar_url"] = f"/api/channel-avatar/{row['id']}?v={cached_version}"
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        pass
                     try:
                         if (version and destination.resolve().parent == root
                                 and metadata.resolve().parent == root

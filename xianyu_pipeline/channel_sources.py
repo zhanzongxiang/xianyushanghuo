@@ -157,6 +157,14 @@ class ChannelDirectory:
                     created_at=previous["created_at"] if previous else None,
                     metadata={**(previous or {}), **item, "title": title, "name_custom": custom},
                 )
+                # A Telegram avatar can fail to refresh temporarily while the
+                # existing cache remains valid. Preserve it until a later scan.
+                if item.get("avatar_present") is False:
+                    row["avatar_url"] = ""
+                elif (previous and not item.get("avatar_url")
+                      and item.get("avatar_present") is True
+                      and previous.get("avatar_url")):
+                    row["avatar_url"] = previous["avatar_url"]
                 if previous:
                     previous.update(row)
                     updated += 1

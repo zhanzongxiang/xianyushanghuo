@@ -92,6 +92,16 @@ def test_scan_refreshes_automatic_names_and_preserves_custom_names(tmp_path):
     assert reloaded.get("models")["title"] == "Third title"
 
 
+def test_scan_preserves_avatar_when_photo_refresh_is_temporarily_unavailable(tmp_path):
+    directory = ChannelDirectory(tmp_path)
+    directory.merge_joined([scanned(avatar_url="/api/channel-avatar/123?v=45", avatar_present=True)])
+    directory.merge_joined([scanned(title="Changed title", avatar_present=True)])
+    assert directory.get("models")["avatar_url"] == "/api/channel-avatar/123?v=45"
+
+    directory.merge_joined([scanned(title="No photo", avatar_present=False)])
+    assert directory.get("models")["avatar_url"] == ""
+
+
 @pytest.mark.parametrize("avatar", [
     "https://example.com/avatar", "/api/channel-avatar/456",
     "/api/channel-avatar/123?secret=abc", "/api/channel-avatar/../123",

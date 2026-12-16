@@ -3,13 +3,14 @@
 ## v66 安装版：Ghelper HTTP/2 转接兼容
 
 当前构建目标为 v66（0.66.0），安装文件 `XianYuMaterialDesktop-Setup-0.66.0.exe`。
+普通客户只需下载这一个 Windows x64 EXE 完成首次安装；`.blockmap` 和 `latest.yml` 由客户端自动更新使用，客户无需手动下载。
 修复浏览器 Ghelper 正常但工作台检测 HTTP 400 的兼容问题：TLS 协商优先使用 HTTP/2 CONNECT，未协商 HTTP/2 的节点继续使用 HTTP/1.1。检测、首次 Telegram 登录、频道读取和下载共用修复后的转接入口。
 
 HTTP/2 隧道按帧与窗口转发原始字节，接收窗口随消费释放，支持并发和取消关闭；保留证书/SNI 校验、固定目标限制和安全错误文案。新增 h2、hpack、hyperframe 及其授权文件随安装包分发。
 
 浏览器 Ghelper 与本地代理仍按 Telegram 实测握手延迟自动选路，每15秒检查，新连接和重连使用最新结果，已有连接继续传输，失败自动尝试另一渠道。FlClash 内部节点仍由其自动测速策略组管理。
 
-运行 `build_desktop.ps1` 生成 v66 后台及安装包，输出 `outputs/XianYuMaterialDesktop_v66_installer/`；构建拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。
+运行 `build_desktop.ps1` 生成 v66 后台及安装包，输出 `outputs/XianYuMaterialDesktop_v66_installer/`；构建拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。后续版本继续沿用同一安装入口，客户不需要重新选择历史版本。
 升级保留原本机配置、账号及业务数据目录，继续采用任务空闲且无未保存表单时安装的规则。实际验证范围见 [本次发布说明](../docs/release-v0.66.0.md)。
 
 ## v63 安装版：固定密码共享业务数据

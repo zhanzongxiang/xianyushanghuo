@@ -13,14 +13,16 @@ Windows 本地素材工作台：从 Telegram 频道读取 ZIP/RAR，下载并校
 
 ## 安装与更新
 
-| 版本 | 适用系统 | 下载 |
-| --- | --- | --- |
-| v0.66.0 | Windows 10/11 64 位 | [下载安装程序](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.66.0/XianYuMaterialDesktop-Setup-0.66.0.exe) |
+[下载最新版 Windows 客户端（v0.66.0）](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.66.0/XianYuMaterialDesktop-Setup-0.66.0.exe)
 
-- 双击安装程序，按向导选择目录；不需要另装 Python、Node.js 或 Electron。
-- 首次启动可全新开始，也可以导入旧版 `test.local.json`。导入会保留旧素材目录和历史记录。
-- “设置 → 版本与更新”可检查 GitHub Releases、下载并重启安装。更新只在任务空闲且没有未保存表单时执行，配置、账号和业务数据保留。
-- 不要把使用过的安装目录、Telegram session、浏览器 profile、Cookie 或配置文件打包给客户。
+普通客户只需首次下载这一个 EXE 并完成安装，不需要另装 Python、Node.js 或 Electron。当前安装版适用于
+Windows 10/11 64 位；首次启动可全新开始，也可以导入旧版 `test.local.json`，导入会保留旧素材目录和历史记录。
+
+安装后客户端会自动检查 GitHub Releases。发现新版本时，在“版本与更新”中下载并重启安装；更新只在任务空闲且没有未保存表单时执行，配置、账号和业务数据保留。
+客户不需要手动下载历史版本、`.blockmap` 或 `latest.yml`，这些文件只供客户端自动更新使用。历史版本仅在
+[GitHub Releases](https://github.com/zhanzongxiang/xianyushanghuo/releases) 中保留，出现升级故障时再由管理员指导回退。
+
+不要把使用过的安装目录、Telegram session、浏览器 profile、Cookie 或配置文件打包给客户。
 
 更完整的安装、迁移和更新规则见 [桌面版说明](desktop/README.md)。
 

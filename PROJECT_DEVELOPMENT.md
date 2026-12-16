@@ -1037,3 +1037,6 @@ Windows环境有215条临时目录清理警告。本机修复后的自动探测�
 新增三个依赖及各自授权文件均存在；Electron真实窗口与隔离、配置、频道、导出、剪贴板、单实例、退出清理通过。
 安装器194900361字节，latest.yml的版本、名称、大小及两处SHA512匹配，pip依赖检查通过。
 产物位于outputs/XianYuMaterialDesktop_v66_installer，未覆盖旧安装器。
+
+公开分发入口按单安装包设计：普通客户只下载当前版本的 Windows x64 EXE，安装后由客户端检查并安装后续版本；
+`.blockmap` 与 `latest.yml` 仅供自动更新使用，历史版本保留在 GitHub Releases，不作为普通客户的下载选项。

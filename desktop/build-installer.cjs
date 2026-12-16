@@ -10,10 +10,10 @@ const VERSION = require('./package.json').version;
 const run = promisify(execFile);
 
 async function main() {
-  const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v66_ghelper_http2_backend'));
-  const output = path.join(ROOT, 'outputs/XianYuMaterialDesktop_v66_installer');
+  const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v67_ghelper_http2_backend'));
+  const output = path.join(ROOT, 'outputs/XianYuMaterialDesktop_v67_installer');
   const python = path.join(ROOT, '.venv/Scripts/python.exe');
-  const executable = path.join(backend, 'XianYuMaterialPipeline_v66_ghelper_http2_backend.exe');
+  const executable = path.join(backend, 'XianYuMaterialPipeline_v67_ghelper_http2_backend.exe');
   if (fs.existsSync(output)) throw new Error('Installer output already exists. Select a new version.');
   if (!fs.existsSync(executable)) throw new Error('Packaged backend is missing.');
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'xianyu-installer-build-'));

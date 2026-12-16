@@ -242,7 +242,7 @@ def check_task_scoping(page, fixture: Fixture, label: str, unique: str) -> None:
     page.keyboard.press("Escape")
     assert fixture.workbench["action"] == "channel-cover"
 
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     assert page.locator("#stop").is_hidden()
     assert "后台正在加载高清图" in page.locator("#connection").get_attribute("aria-label")
     assert page.locator("#add-channel").is_enabled()
@@ -268,14 +268,14 @@ def check_task_scoping(page, fixture: Fixture, label: str, unique: str) -> None:
     page.locator("#stop").wait_for(state="hidden")
     assert fixture.posts[-1] == ("/api/stop", {"task_id": "fixture-full-picture", "action": "channel-cover"})
 
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     page.locator("#scan-joined-channels").click()
     page.locator("#stop").wait_for(state="visible")
     assert "停止获取账号频道" in page.locator("#stop").inner_text()
     assert page.locator("#add-channel").is_disabled()
     page.locator(".nav-item[data-view='messages']").click()
     assert page.locator("#stop").is_hidden(), "Messages page can stop an unrelated account scan"
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     page.locator("#stop").click()
     page.locator("#stop").wait_for(state="hidden")
     assert fixture.joined["stage"] == "cancelled"
@@ -322,7 +322,7 @@ def check_view(page, fixture: Fixture, origin: str, label: str, unique: str) -> 
     assert page.locator("#channel-picker-panel").is_hidden()
     assert_no_overflow(page, f"{label}: initial overflow")
 
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     page.locator("#channels-section").wait_for(state="visible")
     assert page.locator("#saved-channel-count").inner_text() == "1"
     page.locator("#scan-joined-channels").click()
@@ -435,7 +435,7 @@ def check_view(page, fixture: Fixture, origin: str, label: str, unique: str) -> 
     page.screenshot(path=str(selected_screenshot), full_page=True)
     print(selected_screenshot.resolve())
 
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     page.locator("#scan-joined-channels").click()
     page.wait_for_function("document.getElementById('scan-joined-channels').disabled")
     assert fixture.saved["active"] == "-1001002"
@@ -492,7 +492,7 @@ def check_view(page, fixture: Fixture, origin: str, label: str, unique: str) -> 
     page.locator(".nav-item[data-view='download']").click()
     assert filter_input.input_value() == "fixture_saved", "Per-view filter lost the saved selection"
 
-    page.locator(".nav-item[data-view='channels']").click()
+    page.locator(".sidebar-source-heading [data-view='channels']").click()
     page.once("dialog", lambda dialog: dialog.accept())
     page.locator("[data-channel-management='remove'][data-channel-key='fixture_broken_avatar']").click()
     page.wait_for_function("document.getElementById('saved-channel-count').textContent === '4'")

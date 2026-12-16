@@ -5,6 +5,7 @@ qrcode[pil]>=8,<9
 python-socks[asyncio]>=2,<3
 playwright>=1.45,<2
 httpx>=0.28,<0.29
+h2>=4.3,<5
 SQLAlchemy>=2.0,<2.1
 psycopg[binary]>=3.2,<4
 PyMySQL[rsa]>=1.1,<2

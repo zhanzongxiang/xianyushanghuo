@@ -21,7 +21,7 @@ _ROOT_FILES = frozenset({
 _RESOURCE_FILES = frozenset({'app.asar', 'test.example.json', 'start_database_tunnel.ps1', 'app-update.yml', 'elevate.exe'})
 _BACKEND_EXECUTABLE = 'xianyumaterialpipeline_v60_electron_backend.exe'
 _BACKEND_PACKAGES = frozenset({
-    'bcrypt', 'certifi', 'cryptg', 'cryptography', 'greenlet', 'httpx', 'nacl',
+    'bcrypt', 'certifi', 'cryptg', 'cryptography', 'greenlet', 'h2', 'hpack', 'httpx', 'hyperframe', 'nacl',
     'pil', 'playwright', 'psycopg', 'psycopg_binary', 'psycopg_binary.libs',
     'pymysql', 'qrcode', 'setuptools', 'sqlalchemy', 'tdjson', 'tdjson.libs', 'tzdata',
 })

@@ -1005,3 +1005,35 @@ TDLib 登录继续由 TDLib 状态显示其自身的代理错误。
 `telegram_proxy.py` 对自动选路结果区分代理连接、Telegram 协议握手和可用状态；本地代理错误显示经配置验证的主机端口，Ghelper 错误保留安全的固定文案或 HTTP 数字状态，不返回节点域名、账号、TLS/DNS/socket 原始错误或响应正文。Telethon 首次二维码/手机号登录在自动代理模式下先复用线路可用性检查，失败时显示对应线路诊断；TDLib 登录继续由 TDLib 自己报告状态。
 
 实际验证：代理、Ghelper、Telegram 登录和下载基准测试共125项通过；`check_ghelper_proxy_ui.py` 与 `check_telegram_login_ui.py` 在桌面、手机和窄屏检查通过；`git diff --check` 通过。Windows 测试出现临时目录清理警告。真实可用 Telegram 节点下的下载、夸克上传、另一台客户电脑安装和自动更新全流程仍未验证。v0.65.0 安装器已构建，清洁分发和 Electron 宿主验收通过；发布说明见 `docs/release-v0.65.0.md`。
+
+
+## 29. 2026-12-16：Ghelper HTTP/2 CONNECT 兼容修复与 v0.66.0
+
+修正第27节及旧 README 将 Ghelper HTTP 400 归结为插件线路问题的判断：本机同一个节点，
+HTTP/1.1 CONNECT 到 Google 域名或 Telegram DC 均返回400；ALPN协商HTTP/2后，
+同一Telegram DC CONNECT返回200，原生req_pq握手及nonce校验通过。
+原实现强制HTTP/1.1，未覆盖浏览器实际支持的HTTP/2代理协议，是本次兼容缺陷根因。
+
+`ghelper_proxy.py` TLS ALPN依次提供h2/http/1.1，协商h2时通过新增`http2_proxy.py`
+建立单流CONNECT，未协商h2时保留HTTP/1.1。继续验证证书、原节点SNI和公网DNS，
+不执行PAC、不降级为直连；客户端目标仍受既有Telegram IP校验限制。
+新模块对外提供read/readexactly/write/drain/close/wait_closed接口，按帧大小及连接/流窗口
+发送，接收信用随下游消费释放（默认窗口65535字节），处理重置、关闭、超时取消和接收任务回收。
+所有诊断仅含固定文案及数字HTTP状态，不返回节点域名、认证信息或响应正文。
+检测、首次登录、频道读取、图片和下载共用同一个转接入口。
+
+新增运行依赖h2>=4.3,<5（传递依赖hpack/hyperframe），构建收集三个包及授权metadata，
+安装分发白名单相应增加三个包。无新配置字段；接口和默认本地代理地址不变。
+桌面版本、锁文件、构建路径统一提升0.66.0/v66，保留所有v65及更早产物。
+
+实际源码验证：HTTP/2、代理、Ghelper、Telegram登录、下载基准共133项通过；
+Windows环境有215条临时目录清理警告。本机修复后的自动探测已选中浏览器渠道，
+完成真实Telegram DC协议握手（无账号授权或业务读写）。安装分发与发布验证另见本次发布说明。
+未验证真实账号下载、夸克上传或另一台客户电脑更新全流程。
+
+安装分发实际验证：配置迁移/桌面后台/分发测试83项通过（216条环境警告），Electron宿主78项通过。
+打包后台经当前Ghelper连续三次Telegram握手成功（1139–1267ms）；首次另遇4秒连接超时，重试恢复。
+代理设置页在桌面/手机/窄屏检查通过，并检查桌面及窄屏截图。安装目录1778个文件通过清洁分发检查，
+新增三个依赖及各自授权文件均存在；Electron真实窗口与隔离、配置、频道、导出、剪贴板、单实例、退出清理通过。
+安装器194900361字节，latest.yml的版本、名称、大小及两处SHA512匹配，pip依赖检查通过。
+产物位于outputs/XianYuMaterialDesktop_v66_installer，未覆盖旧安装器。

@@ -261,7 +261,8 @@ def test_https_connect_validates_tls_sni_fallback_and_reloads_route(tmp_path, mo
 def test_https_connect_rejection_reports_only_status_and_closes_stream(tmp_path, monkeypatch, header, message):
     folder = profile(tmp_path / "profile", 'var proxy="HTTPS private-account.example:443";')
     closed = []
-    writer = SimpleNamespace(write=lambda data: None, drain=AsyncMock(), close=lambda: closed.append(True))
+    writer = SimpleNamespace(write=lambda data: None, drain=AsyncMock(), close=lambda: closed.append(True),
+                             get_extra_info=lambda name: None)
     instance = object.__new__(gp.GhelperBridge)
     instance.profile = folder
     instance.loop = SimpleNamespace(getaddrinfo=AsyncMock(return_value=[

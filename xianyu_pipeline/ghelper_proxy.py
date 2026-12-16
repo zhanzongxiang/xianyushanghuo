@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
+from .http2_proxy import Http2ProxyError, open_tunnel
+
 
 KNOWN_IDS = {"cieikaeocafmceoapfogpffaalkncpkc"}
 MAX_PREFERENCES = 16 * 1024 * 1024
@@ -254,7 +256,7 @@ class GhelperBridge:
     async def _connect(self, authority, *, connect_timeout=CONNECT_TIMEOUT):
         route = await asyncio.to_thread(_profile_route, self.profile)
         context = ssl.create_default_context()
-        context.set_alpn_protocols(["http/1.1"])
+        context.set_alpn_protocols(["h2", "http/1.1"])
         failure = "无法连接 HTTPS 节点"
         for index, (host, port) in enumerate(route.endpoints):
             writer = None
@@ -267,6 +269,11 @@ class GhelperBridge:
                     reader, writer = await asyncio.open_connection(addresses[0][4][0], port,
                         ssl=context, server_hostname=host, ssl_handshake_timeout=connect_timeout,
                         ssl_shutdown_timeout=1, limit=16384)
+                    tls = writer.get_extra_info("ssl_object")
+                    if tls and tls.selected_alpn_protocol() == "h2":
+                        streams = await open_tunnel(reader, writer, authority)
+                        self.error = ""
+                        return streams
                     writer.write(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii"))
                     await writer.drain()
                     header = await reader.readuntil(b"\r\n\r\n")
@@ -278,10 +285,10 @@ class GhelperBridge:
                 self.error = ""
                 return reader, writer
             except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError,
-                    asyncio.LimitOverrunError, GhelperProxyError) as exc:
+                    asyncio.LimitOverrunError, GhelperProxyError, Http2ProxyError) as exc:
                 # Only our own fixed messages and the numeric HTTP status are safe to show.
                 # TLS, DNS and socket errors may include private node names or credentials.
-                if isinstance(exc, GhelperProxyError):
+                if isinstance(exc, (GhelperProxyError, Http2ProxyError)):
                     failure = str(exc)
                 elif isinstance(exc, TimeoutError):
                     failure = "连接 HTTPS 节点超时"

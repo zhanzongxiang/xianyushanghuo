@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import inspect
 import json
 import logging
@@ -39,6 +40,14 @@ class TelegramAdapter(Protocol):
 
 class CloudStorageAdapter(Protocol):
     def upload(self, local_path: Path, remote_folder: str) -> str: ...
+
+
+def has_real_avatar(entity) -> bool:
+    """Return whether a Telethon entity has a downloadable profile photo."""
+    photo = getattr(entity, "photo", None)
+    if photo is None or type(photo).__name__ == "ChatPhotoEmpty":
+        return False
+    return bool(getattr(photo, "photo_id", 0) or getattr(photo, "dc_id", 0))
 
 
 class LocalTelegramAdapter:
@@ -419,7 +428,7 @@ class TelethonTelegramAdapter:
                     "id": identity, "title": title or username or str(identity),
                     "username": username, "key": key, "target": url or key,
                     "url": url, "public": bool(username), "avatar_url": "",
-                    "avatar_present": bool(getattr(entity, "photo", None)),
+                    "avatar_present": has_real_avatar(entity),
                     "verified": bool(getattr(entity, "verified", False)),
                     "scam": bool(getattr(entity, "scam", False)),
                     "fake": bool(getattr(entity, "fake", False)),
@@ -428,7 +437,7 @@ class TelethonTelegramAdapter:
                     "forum": bool(getattr(entity, "forum", False)),
                 }
                 rows.append(row)
-                if avatar_dir is not None and getattr(entity, "photo", None):
+                if avatar_dir is not None and has_real_avatar(entity):
                     avatar_jobs.append((entity, row))
                 await asyncio.sleep(0)
 
@@ -453,16 +462,25 @@ class TelethonTelegramAdapter:
                     # Keep a previously downloaded avatar visible while a refresh
                     # is temporarily unavailable. The next scan will retry it.
                     try:
-                        cached_version = int(json.loads(metadata.read_text(encoding="utf-8")).get("photo_id", 0) or 0)
-                        if cached_version > 0 and image_type(destination) == "image/jpeg":
+                        cached = json.loads(metadata.read_text(encoding="utf-8"))
+                        cached_version = int(cached.get("photo_id", 0) or 0)
+                        cached_digest = cached.get("sha256", "")
+                        valid_cache = image_type(destination) == "image/jpeg"
+                        if valid_cache and cached_digest:
+                            digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+                            valid_cache = digest == cached_digest
+                        if cached_version > 0 and valid_cache:
                             row["avatar_url"] = f"/api/channel-avatar/{row['id']}?v={cached_version}"
                     except (OSError, ValueError, TypeError, AttributeError):
                         pass
                     try:
+                        cached = json.loads(metadata.read_text(encoding="utf-8"))
                         if (version and destination.resolve().parent == root
                                 and metadata.resolve().parent == root
                                 and image_type(destination) == "image/jpeg"
-                                and json.loads(metadata.read_text(encoding="utf-8")).get("photo_id") == version):
+                                and cached.get("photo_id") == version
+                                and (not cached.get("sha256")
+                                     or hashlib.sha256(destination.read_bytes()).hexdigest() == cached["sha256"])):
                             row["avatar_url"] = avatar_url
                             return
                     except (OSError, ValueError, AttributeError):
@@ -477,12 +495,20 @@ class TelethonTelegramAdapter:
                         source = Path(returned).resolve() if isinstance(returned, (str, Path)) else candidate
                         if source.parent != root or image_type(source) != "image/jpeg":
                             return
-                        source.replace(destination)
+                        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                        temporary_image = root / f".{row['id']}-{uuid4().hex}.jpg.tmp"
+                        temporary_meta = root / f".{row['id']}-{uuid4().hex}.json.tmp"
+                        source.replace(temporary_image)
+                        with temporary_meta.open("w", encoding="utf-8", newline="") as handle:
+                            handle.write(json.dumps({"photo_id": version, "sha256": digest}))
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        temporary_image.replace(destination)
                         row["avatar_url"] = avatar_url
                         if metadata.resolve().parent == root:
-                            temporary = metadata.with_name(f"{row['id']}-{uuid4().hex}.json.tmp")
-                            temporary.write_text(json.dumps({"photo_id": version}), encoding="utf-8")
-                            temporary.replace(metadata)
+                            temporary_meta.replace(metadata)
+                        else:
+                            temporary_meta.unlink(missing_ok=True)
                     except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as exc:
                         logging.debug("频道 %s 头像获取失败: %s", row["id"], exc)
                     except Exception as exc:
@@ -490,6 +516,8 @@ class TelethonTelegramAdapter:
                     finally:
                         try:
                             candidate.unlink(missing_ok=True)
+                            for temporary in root.glob(f".{row['id']}-*.tmp"):
+                                temporary.unlink(missing_ok=True)
                         except OSError:
                             pass
 

@@ -267,6 +267,46 @@ def test_disconnect_restart_and_resume_preserve_outbox(tmp_path, service, monkey
     assert receiver.channels.get("models")["name"] == "Local"
 
 
+def test_incomplete_channel_read_does_not_create_delete_tombstone(tmp_path, service):
+    app = desktop(tmp_path / "desktop", service)
+    app.channels.add("models", "Models")
+    settled(app)
+
+    app.channels.path.write_text("{broken", encoding="utf-8")
+    reloaded = desktop(tmp_path / "desktop", service)
+    records = reloaded.sync.collect()
+    assert not reloaded.sync.last_collect_complete
+    reloaded.sync.journal.capture(records, complete=reloaded.sync.last_collect_complete)
+    pending = [row for row in reloaded.sync.journal.operations()
+               if row["kind"] == "channels" and row["key"] == "models"]
+    assert not pending
+    with reloaded.sync.journal.connect() as db:
+        stored = db.execute(
+            "SELECT local_value FROM entries WHERE target=? AND kind='channels' AND key='models'",
+            (reloaded.sync.journal.target,),
+        ).fetchone()
+    assert stored is not None and json.loads(stored[0]) is not None
+
+
+def test_missing_avatar_cache_preserves_previous_remote_digest(tmp_path, service):
+    app = desktop(tmp_path / "desktop", service)
+    avatar_root = app.config.output_dir / ".channel-avatars"
+    avatar_root.mkdir(parents=True, exist_ok=True)
+    avatar = avatar_root / "123.jpg"
+    avatar.write_bytes(JPEG)
+    app.channels.merge_joined([{
+        "key": "models", "target": "models", "id": 123, "title": "Models",
+        "avatar_url": "/api/channel-avatar/123?v=1", "avatar_present": True,
+    }])
+    settled(app)
+    avatar.unlink()
+
+    reloaded = desktop(tmp_path / "desktop", service)
+    records = reloaded.sync.collect()
+    assert not reloaded.sync.last_collect_complete
+    assert records["channels", "models"].get("avatar_digest") == hashlib.sha256(JPEG).hexdigest()
+
+
 @pytest.mark.parametrize("choice,expected", [("server", "First edit"), ("local", "Second edit")])
 def test_concurrent_edits_require_explicit_resolution(tmp_path, service, choice, expected):
     first, second = desktop(tmp_path / "first", service), desktop(tmp_path / "second", service)

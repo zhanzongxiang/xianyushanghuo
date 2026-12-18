@@ -25,11 +25,20 @@ class DesktopHost:
                     with state.control_lock:
                         with state.lock:
                             busy = state.running
-                        accepted = not busy and not (is_busy and is_busy())
+                        extra = is_busy() if is_busy else False
+                        if isinstance(extra, dict):
+                            reasons = extra.get("reasons", [])
+                        elif isinstance(extra, (list, tuple, set)):
+                            reasons = list(extra)
+                        elif extra:
+                            reasons = ["后台任务"]
+                        else:
+                            reasons = []
+                        accepted = not busy and not reasons
                         if accepted:
                             self.closing.set()
                     print(json.dumps({"event": "desktop-update", "ticket": command["ticket"],
-                                      "accepted": accepted}), flush=True)
+                                      "accepted": accepted, "reasons": reasons}), flush=True)
                     if accepted:
                         break
                     continue

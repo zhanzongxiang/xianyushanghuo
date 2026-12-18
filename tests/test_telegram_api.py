@@ -13,11 +13,21 @@ from types import SimpleNamespace
 import pytest
 
 from xianyu_pipeline import adapters
-from xianyu_pipeline.adapters import (TelethonTelegramAdapter, parse_telegram_api_proxy,
+from xianyu_pipeline.adapters import (TelethonTelegramAdapter, has_real_avatar, parse_telegram_api_proxy,
                                       parse_telegram_dc2_server)
 from xianyu_pipeline.archive_validation import ArchiveValidationError
 from xianyu_pipeline.config import PipelineConfig
 from xianyu_pipeline.model_grouping import model_group_info
+
+
+def test_has_real_avatar_distinguishes_empty_telethon_photo():
+    class ChatPhotoEmpty:
+        photo_id = 123
+
+    assert has_real_avatar(SimpleNamespace(photo=None)) is False
+    assert has_real_avatar(SimpleNamespace(photo=SimpleNamespace(photo_id=0))) is False
+    assert has_real_avatar(SimpleNamespace(photo=SimpleNamespace(photo_id=123))) is True
+    assert has_real_avatar(SimpleNamespace(photo=ChatPhotoEmpty())) is False
 
 
 def fake_client(monkeypatch, messages, authorized=True, payloads=None):

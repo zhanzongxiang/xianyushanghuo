@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -121,15 +122,17 @@ class SyncJournal:
             row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
             return row[0] if row else ""
 
-    def capture(self, records):
+    def capture(self, records, *, complete=True):
         with self.connect() as db:
             existing = {(row["kind"], row["key"]): row for row in db.execute(
                 "SELECT * FROM entries WHERE target=?", (self.target,))}
-            # Only explicit removal of a previously observed channel creates a tombstone.
+            # A partial read must never turn missing rows into deletions. Explicit
+            # remove() operations still arrive as complete captures.
             values = dict(records)
-            for identity, row in existing.items():
-                if identity[0] in {"channels", "topics"} and identity not in values and row["local_value"] != "null":
-                    values[identity] = None
+            if complete:
+                for identity, row in existing.items():
+                    if identity[0] in {"channels", "topics"} and identity not in values and row["local_value"] != "null":
+                        values[identity] = None
             for (kind, key), value in values.items():
                 text = encoded(value)
                 row = existing.get((kind, key))
@@ -217,6 +220,11 @@ class SyncJournal:
                 db.execute("INSERT OR IGNORE INTO assets VALUES(?,?)", (self.target, digest))
             return db.execute("SELECT 1 FROM assets WHERE target=? AND digest=?", (self.target, digest)).fetchone() is not None
 
+    def has_kind(self, kind):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM entries WHERE target=? AND kind=? LIMIT 1",
+                              (self.target, kind)).fetchone() is not None
+
 
 class ServerSync:
     def __init__(self, config, channels, catalog, transfers, *, control_lock=None, is_busy=None):
@@ -235,6 +243,9 @@ class ServerSync:
         self.digest_cache = {}
         self.assets = {}
         self.database = None
+        self.last_collect_complete = True
+        self.failure_count = 0
+        self.auth_blocked = False
         self.configure(config)
 
     @staticmethod
@@ -260,6 +271,8 @@ class ServerSync:
                           if config.data_server_backend == "http" else "")
                 self.journal = SyncJournal(self.root, self.target(config), legacy_target=legacy)
                 self.status.update(stage="waiting", error="", last_sync="", conflict_rows=[], **self.journal.counts())
+                self.failure_count = 0
+                self.auth_blocked = False
             else:
                 self.journal = None
                 self.status.update(stage="disabled", error="", pending=0, conflicts=0, last_sync="", conflict_rows=[])
@@ -272,7 +285,9 @@ class ServerSync:
         # Never wait for an HTTP request to render the local workbench.
         journal = self.journal
         return {**self.status, "enabled": self.config.data_server_enabled,
-                "device_id": journal.device_id if journal else ""}
+                "device_id": journal.device_id if journal else "",
+                "storage_degraded": bool(getattr(self.channels, "storage_degraded", False)),
+                "storage_error": str(getattr(self.channels, "storage_error", "") or "")}
 
     def start(self):
         if self.thread:
@@ -314,7 +329,13 @@ class ServerSync:
         while not self.stop_event.is_set():
             self.wake.clear()
             self.sync_once()
-            self.wake.wait(self.config.data_server_interval_seconds)
+            if self.auth_blocked:
+                self.wake.wait()
+                continue
+            delay = self.config.data_server_interval_seconds
+            if self.failure_count:
+                delay = min(delay * (2 ** min(self.failure_count - 1, 5)), 300)
+            self.wake.wait(delay)
 
     def _image(self, value, root):
         try:
@@ -322,27 +343,91 @@ class ServerSync:
             if not path.is_relative_to(Path(root).resolve()) or not image_type(path):
                 return ""
             stat = path.stat()
+            if stat.st_size > MAX_ASSET:
+                return ""
             cache_key = str(path), stat.st_mtime_ns, stat.st_size
             digest = self.digest_cache.get(cache_key)
             if not digest:
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                hasher = hashlib.sha256()
+                with path.open("rb") as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+                digest = hasher.hexdigest()
                 self.digest_cache[cache_key] = digest
+                while len(self.digest_cache) > 4096:
+                    self.digest_cache.pop(next(iter(self.digest_cache)))
             self.assets[digest] = path
+            while len(self.assets) > 4096:
+                self.assets.pop(next(iter(self.assets)))
             return digest
         except (OSError, ValueError, TypeError):
             return ""
 
+    def _known_value(self, kind, key):
+        if not self.journal:
+            return {}
+        with self.journal.connect() as db:
+            row = db.execute(
+                "SELECT local_value,remote_value FROM entries WHERE target=? AND kind=? AND key=?",
+                (self.journal.target, kind, key),
+            ).fetchone()
+        if not row:
+            return {}
+        for field in ("local_value", "remote_value"):
+            try:
+                value = json.loads(row[field])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict):
+                return value
+        return {}
+
+    def _preserve_digest(self, kind, key, value, field):
+        if not self.journal:
+            return
+        with self.journal.connect() as db:
+            row = db.execute(
+                "SELECT local_value,remote_value FROM entries WHERE target=? AND kind=? AND key=?",
+                (self.journal.target, kind, key),
+            ).fetchone()
+        if not row:
+            return
+        for text in (row["local_value"], row["remote_value"]):
+            try:
+                previous = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+            digest = previous.get(field) if isinstance(previous, dict) else None
+            if isinstance(digest, str) and re.fullmatch(DIGEST, digest):
+                value[field] = digest
+                return
+
     def collect(self):
         records = {}
-        for row in self.channels.list()["channels"]:
+        self.last_collect_complete = True
+        if getattr(self.channels, "storage_degraded", False):
+            self.last_collect_complete = False
+        elif not self.channels.path.exists() and (
+                self.journal.has_kind("channels") or self.journal.has_kind("topics")):
+            self.last_collect_complete = False
+        channel_rows, removed, complete = self.channels.sync_snapshot()
+        self.last_collect_complete = self.last_collect_complete and complete
+        for row in channel_rows:
             value = {key: row[key] for key in FIELDS["channels"] if key in row}
             digest = self._image(self.config.output_dir / ".channel-avatars" / f"{row.get('id', 0)}.jpg",
                                  self.config.output_dir / ".channel-avatars") if row.get("avatar_url") else ""
             if digest:
                 value["avatar_digest"] = digest
+            elif row.get("avatar_url"):
+                self.last_collect_complete = False
+                self._preserve_digest("channels", row["key"], value, "avatar_digest")
             records["channels", row["key"]] = value
             for topic in row.get("topics", []):
                 records["topics", topic["key"]] = {field: topic[field] for field in FIELDS["topics"] if field in topic}
+        if self.last_collect_complete:
+            for key in removed:
+                kind = "topics" if "~" in key else "channels"
+                records[kind, key] = None
         with self.catalog.lock:
             paths = list(self.catalog.catalog_root.glob("*.json"))
             if self.catalog.path.exists():
@@ -351,6 +436,8 @@ class ServerSync:
             for path in paths:
                 current = self.catalog._read(path)
                 if not current or current["channel"] in seen:
+                    if path.exists():
+                        self.last_collect_complete = False
                     continue
                 key = channel_key(current["channel"])
                 seen.add(key)
@@ -363,15 +450,26 @@ class ServerSync:
                         digest = self._image(row.get(field + "_path"), self.catalog.preview_root)
                         if digest:
                             value[field + "_digest"] = digest
+                        elif row.get(field + "_path"):
+                            self.last_collect_complete = False
+                            self._preserve_digest("messages", f"{key}:{row['message_id']}",
+                                                  value, field + "_digest")
                     records["messages", f"{key}:{row['message_id']}"] = value
         with self.transfers.lock:
             tasks = copy.deepcopy(list(self.transfers.tasks.values()))
         for row in tasks:
+            task_key = f"{self.journal.device_id}:{row['id']}"
             value = {field: row[field] for field in FIELDS["tasks"] if field in row}
             value["device_id"] = self.journal.device_id
-            value["image_digests"] = [digest for path in row.get("image_paths", [])[:10]
-                                      if (digest := self._image(path, row.get("storage_root", self.config.inbox_dir)))]
-            records["tasks", f"{self.journal.device_id}:{row['id']}"] = value
+            image_digests = [digest for path in row.get("image_paths", [])[:10]
+                             if (digest := self._image(path, row.get("storage_root", self.config.inbox_dir)))]
+            if len(image_digests) != len(row.get("image_paths", [])[:10]):
+                self.last_collect_complete = False
+                previous = self._known_value("tasks", task_key).get("image_digests")
+                if isinstance(previous, list):
+                    image_digests = previous
+            value["image_digests"] = image_digests
+            records["tasks", task_key] = value
         if self.drafts:
             with self.drafts.lock:
                 draft_rows = copy.deepcopy(list(self.drafts.rows.values()))
@@ -381,11 +479,29 @@ class ServerSync:
                 value["image_digests"] = [self._image(path, self.drafts.root) for path in row.get("image_paths", [])]
                 if not all(value["image_digests"]):
                     # Preserve image positions when a local asset has disappeared.
+                    self.last_collect_complete = False
                     continue
                 records["drafts", f"{self.journal.device_id}:{row['id']}"] = value
         for (kind, key), value in records.items():
             validate_record(kind, key, value, self.journal.device_id)
         return records
+
+    def _atomic_bytes(self, target: Path, body: bytes) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("wb") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
 
     def _download_image(self, client, digest):
         if not digest:
@@ -401,9 +517,7 @@ class ServerSync:
             body = client.get_asset(digest)
             if len(body) > MAX_ASSET or hashlib.sha256(body).hexdigest() != digest or not image_mime(body):
                 raise ValueError("服务端图片校验失败")
-            temporary = target.with_suffix(".tmp")
-            temporary.write_bytes(body)
-            temporary.replace(target)
+            self._atomic_bytes(target, body)
         if len(body) > MAX_ASSET or hashlib.sha256(body).hexdigest() != digest or not image_mime(body):
             raise ValueError("本地同步图片校验失败")
         extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[image_mime(body)]
@@ -422,8 +536,7 @@ class ServerSync:
             value["avatar_url"] = ""
             if image and image_mime(image.read_bytes()) == "image/jpeg" and value.get("id"):
                 target = self.config.output_dir / ".channel-avatars" / f"{value['id']}.jpg"
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(image.read_bytes())
+                self._atomic_bytes(target, image.read_bytes())
                 value["avatar_url"] = f"/api/channel-avatar/{value['id']}?v={int(digest[:12], 16)}"
         elif kind == "messages":
             for prefix in ("cover", "full_cover"):
@@ -431,9 +544,8 @@ class ServerSync:
                 image = self._download_image(client, digest)
                 if image:
                     target = self.catalog.preview_root / "synced" / image.name
-                    target.parent.mkdir(parents=True, exist_ok=True)
                     if not target.exists():
-                        target.write_bytes(image.read_bytes())
+                        self._atomic_bytes(target, image.read_bytes())
                     value[prefix + "_path"] = str(target.resolve())
                     value["full_status" if prefix == "full_cover" else "cover_status"] = "ready"
         elif kind in {"tasks", "drafts"}:
@@ -447,6 +559,10 @@ class ServerSync:
         with self.channels.lock, self.catalog.lock, self.transfers.lock:
             for row, value in staged:
                 kind, key = row["kind"], row["key"]
+                if kind in {"channels", "topics"} and getattr(self.channels, "storage_degraded", False):
+                    # Keep this incoming row pending until the local cache is
+                    # repaired by a successful full channel scan.
+                    continue
                 if kind == "channels":
                     records = [item for item in self.channels.data["channels"] if item["key"] != key]
                     if value:
@@ -509,7 +625,8 @@ class ServerSync:
                 return self.snapshot()
             self.status.update(stage="syncing", error="")
             try:
-                self.journal.capture(self.collect())
+                records = self.collect()
+                self.journal.capture(records, complete=self.last_collect_complete)
                 operations = self.journal.operations()
                 config = self.config
                 with self.client() as client:
@@ -526,8 +643,12 @@ class ServerSync:
                         digests.extend(value.get("image_digests", []))
                         for digest in filter(None, digests):
                             if not self.journal.asset_uploaded(digest):
-                                client.put_asset(digest, self.assets[digest].read_bytes())
+                                asset = self.assets.get(digest)
+                                if not asset or not asset.is_file():
+                                    raise ValueError("本地图片缓存未读取，已暂停本轮同步")
+                                client.put_asset(digest, asset.read_bytes())
                                 self.journal.asset_uploaded(digest, mark=True)
+                                self.assets.pop(digest, None)
                     data = client.exchange({
                         "workspace": config.data_server_workspace, "device_id": self.journal.device_id,
                         "cursor": int(self.journal.meta("cursor") or 0), "operations": operations,
@@ -538,24 +659,29 @@ class ServerSync:
                         validate_record(row["kind"], row["key"], row["value"])
                     # Preserve the base version of edits made while HTTP was in flight.
                     with self.control_lock:
-                        self.journal.capture(self.collect())
+                        records = self.collect()
+                        self.journal.capture(records, complete=self.last_collect_complete)
                         self.journal.accept(data)
                         idle = not self.is_busy()
                     if idle:
                         staged = [(row, self._materialize(client, row["kind"], json.loads(row["remote_value"])))
                                   for row in self.journal.incoming()]
                         with self.control_lock:
-                            self.journal.capture(self.collect())
+                            records = self.collect()
+                            self.journal.capture(records, complete=self.last_collect_complete)
                             ready = {(row["kind"], row["key"]) for row in self.journal.incoming()}
                             if not self.is_busy():
                                 self.apply([(row, value) for row, value in staged if (row["kind"], row["key"]) in ready])
                     self.status.update(stage="connected", last_sync=utc_now(), **self.journal.counts(),
                                        conflict_rows=self.journal.conflicts())
+                    self.failure_count = 0
+                    self.auth_blocked = False
                     if data.get("has_more") or self.journal.operations():
                         self.wake.set()
             except Exception as exc:
                 # Do not echo HTTP URLs, authorization headers or user configuration.
                 if isinstance(exc, httpx.HTTPStatusError):
+                    self.auth_blocked = exc.response.status_code in {401, 403}
                     message = {401: "云端同步密码错误或同步已停用，请联系管理员",
                                403: "云端共享空间不匹配，请核对连接设置",
                                429: "同步密码错误次数过多，请稍后重试"}.get(
@@ -571,6 +697,7 @@ class ServerSync:
                             message = message.replace(secret, "[已隐藏]")
                 else:
                     message = f"同步未完成（{type(exc).__name__}），本地数据已保留"
+                self.failure_count += 1
                 self.status.update(stage="offline", error=message, **self.journal.counts(),
                                    conflict_rows=self.journal.conflicts())
             return self.snapshot()

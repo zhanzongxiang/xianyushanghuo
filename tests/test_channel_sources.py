@@ -128,3 +128,22 @@ def test_scan_failure_cannot_partially_replace_saved_directory(tmp_path, monkeyp
     with pytest.raises(OSError, match="disk full"):
         directory.merge_joined([scanned()])
     assert directory.list() == before and directory.path.read_bytes() == stored
+
+
+def test_corrupt_directory_is_marked_degraded_without_replacing_original(tmp_path):
+    directory = ChannelDirectory(tmp_path)
+    directory.add("models", "Models")
+    original = directory.path.read_bytes()
+    directory.path.write_text("{not-json", encoding="utf-8")
+
+    reloaded = ChannelDirectory(tmp_path)
+    assert reloaded.storage_degraded
+    assert reloaded.storage_error
+    assert reloaded.list()["channels"] == []
+    assert reloaded.path.read_bytes() == b"{not-json"
+
+    # A successful full scan can repair the directory and clear the guard.
+    reloaded.merge_joined([scanned()])
+    assert not reloaded.storage_degraded
+    assert reloaded.get("models")
+    assert original != reloaded.path.read_bytes()

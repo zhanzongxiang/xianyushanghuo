@@ -1,12 +1,12 @@
 {
   "name": "xianyu-material-desktop",
-  "version": "0.67.0",
+  "version": "0.68.0",
   "private": true,
   "description": "Desktop host for the XianYu material workbench",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/*.test.cjs",
+    "test": "node --test tests/app-paths.test.cjs tests/security.test.cjs tests/updates.test.cjs",
     "check": "node check-desktop.cjs",
     "package": "node package.cjs",
     "installer": "node build-installer.cjs"

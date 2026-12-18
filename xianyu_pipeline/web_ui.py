@@ -109,6 +109,26 @@ class WebState:
                     "telegram_channels": telegram_channels, "telegram_topics": dict(self.telegram_topics),
                     "qianniu_shop": dict(self.qianniu_shop), "quark_login": dict(self.quark_login)}
 
+    def busy_reasons(self) -> list[str]:
+        """Return active work that must finish before an update or shutdown."""
+        with self.lock:
+            reasons = []
+            if self.running:
+                reasons.append(self.action or "后台任务")
+            if self.channel_requests_open or self.channel_requests:
+                reasons.append("频道图片请求")
+            if self.channel_scan.get("stage") not in {None, "", "completed", "failed", "cancelled"}:
+                reasons.append("频道扫描")
+            if self.telegram_channels.get("stage") in {"starting", "scanning", "loading"}:
+                reasons.append("账号频道扫描")
+            if self.telegram_topics.get("stage") in {"starting", "scanning", "loading"}:
+                reasons.append("群组话题扫描")
+            if self.qianniu_shop.get("stage") in {"starting", "waiting", "loading", "recognizing"}:
+                reasons.append("千牛店铺识别")
+            if self.quark_login.get("stage") in {"opening", "waiting", "verifying"}:
+                reasons.append("夸克登录")
+            return reasons
+
     def take_channel_request(self) -> dict | None:
         with self.lock:
             return self.channel_requests.popleft() if self.channel_requests else None
@@ -370,9 +390,39 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     initial_config = PipelineConfig.from_json(config_path)
     if initial_config.source_channel_url and (not initial_config.data_server_enabled or not channels.path.exists()):
         channels.ensure(initial_config.source_channel_url)
+    def tdlib_busy_reasons() -> list[str]:
+        try:
+            from .tdlib_client import status_for_config
+            status = status_for_config(PipelineConfig.from_json(config_path))
+        except (ImportError, OSError, ValueError, RuntimeError):
+            return []
+        if status.get("active_files", 0):
+            return ["TDLib 文件传输"]
+        if status.get("auth_pending") or status.get("state") not in {"idle", "ready", "closed"}:
+            return ["TDLib 登录"]
+        return []
+
+    def sync_busy_reasons() -> list[str]:
+        reasons = state.busy_reasons()
+        if telegram_login.active:
+            reasons.append("Telegram 登录")
+        reasons.extend(tdlib_busy_reasons())
+        return list(dict.fromkeys(reasons))
+
     server_sync = ServerSync(initial_config, channels, catalog, transfers,
-                             control_lock=state.control_lock, is_busy=lambda: state.running or telegram_login.active)
+                             control_lock=state.control_lock, is_busy=lambda: bool(sync_busy_reasons()))
     server_sync.drafts = drafts
+
+    def busy_reasons() -> list[str]:
+        reasons = sync_busy_reasons()
+        try:
+            with server_sync.lock:
+                if server_sync.status.get("stage") == "syncing":
+                    reasons.append("云端同步")
+        except AttributeError:
+            pass
+        return list(dict.fromkeys(reasons))
+
     if initial_config.data_server_enabled:
         server_sync.start()
     logging.info("Telegram API 频道工作台; 配置文件=%s", config_path)
@@ -553,7 +603,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             elif path == "/api/workbench":
                 self.json_response({**transfers.snapshot(), **{key: value for key, value in state.snapshot().items() if key != "logs"},
                                     "data_sync": server_sync.snapshot(), "cloud_delete_supported": True,
-                                    "record_remove_supported": True, "telegram_login": telegram_login.status()})
+                                    "record_remove_supported": True, "telegram_login": telegram_login.status(),
+                                    "busy_reasons": busy_reasons()})
             elif path == "/api/drafts":
                 self.json_response({**drafts.snapshot(), "template": {
                     key: getattr(config, key) for key in QIANNU_TEMPLATE_FIELDS},
@@ -2098,7 +2149,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     logging.info("界面已启动：http://%s:%s", host, port)
     try:
         if desktop is not None:
-            desktop.start(server, state, is_busy=lambda: telegram_login.active)
+            desktop.start(server, state, is_busy=lambda: busy_reasons())
         server.serve_forever()
     except KeyboardInterrupt:
         pass

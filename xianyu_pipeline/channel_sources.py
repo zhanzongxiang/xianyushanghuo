@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import json
+import logging
+import os
 import re
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from .models import utc_now
 from .workbench import channel_key
@@ -37,11 +42,14 @@ class ChannelDirectory:
         self.path = output_dir / "channels.json"
         self.lock = threading.RLock()
         self.data = self._empty()
+        self.storage_degraded = False
+        self.storage_error = ""
+        self._stamp = None
         self._load()
 
     @staticmethod
     def _empty() -> dict:
-        return {"channels": [], "topics": []}
+        return {"channels": [], "topics": [], "removed": []}
 
     @staticmethod
     def _valid_name(value: str) -> str:
@@ -84,17 +92,21 @@ class ChannelDirectory:
         }
 
     def _load(self) -> None:
-        if not self.path.exists():
-            return
         try:
+            stamp = self.path.stat()
+            current = (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
+            if self._stamp == current:
+                return
             stored = json.loads(self.path.read_text(encoding="utf-8"))
             rows = stored.get("channels") if isinstance(stored, dict) else None
             if not isinstance(rows, list):
                 raise ValueError("频道列表格式无效")
             valid = []
             seen = set()
+            invalid_rows = False
             for row in rows:
                 if not isinstance(row, dict):
+                    invalid_rows = True
                     continue
                 key = row.get("key")
                 url = row.get("url")
@@ -102,6 +114,7 @@ class ChannelDirectory:
                 if (not isinstance(key, str) or not re.fullmatch(r"[a-z0-9_+\-]+", key)
                         or not isinstance(url, str) or not isinstance(name, str)
                         or key in seen):
+                    invalid_rows = True
                     continue
                 seen.add(key)
                 valid.append(self._record(
@@ -110,33 +123,126 @@ class ChannelDirectory:
                     updated_at=row.get("updated_at") if isinstance(row.get("updated_at"), str) else None,
                     metadata=row,
                 ))
-            topics = []
+            topics, topic_keys = [], set()
+            if not isinstance(stored.get("topics", []), list):
+                raise ValueError("话题列表格式无效")
             for row in stored.get("topics", []):
                 try:
-                    if row.get("channel") in seen:
-                        topics.append(self._topic(row["channel"], row))
-                except (ValueError, TypeError, KeyError, AttributeError):
+                    topic = self._topic(row["channel"], row)
+                    if row["channel"] not in seen or topic["key"] in topic_keys:
+                        invalid_rows = True
+                        continue
+                    topic_keys.add(topic["key"])
+                    topics.append(topic)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    invalid_rows = True
                     continue
-            self.data = {"channels": valid, "topics": topics}
-        except (OSError, ValueError, TypeError):
-            # Keep the unreadable file for diagnosis; a clean in-memory list is safer.
-            self.data = self._empty()
+            removed = stored.get("removed", [])
+            if not isinstance(removed, list) or not all(
+                    isinstance(key, str) and re.fullmatch(r"[a-z0-9_+\-]+(?:~[1-9]\d*)?", key) for key in removed):
+                raise ValueError("移除记录格式无效")
+            self.data = {"channels": valid, "topics": topics, "removed": removed}
+            self._stamp = current
+            self.storage_degraded = invalid_rows
+            self.storage_error = ""
+            if invalid_rows:
+                self.storage_error = "频道缓存包含无效记录，请重新获取账号频道修复"
+        except FileNotFoundError:
+            if self._stamp is not None:
+                self.storage_degraded = True
+                self.storage_error = "频道缓存缺失，请重新获取账号频道修复"
+        except (OSError, ValueError, TypeError, RecursionError):
+            self.storage_degraded = True
+            self.storage_error = "频道缓存无法读取，原文件已保留，请重新获取账号频道修复"
 
-    def _flush(self, data: dict | None = None) -> None:
+    @contextmanager
+    def _process_write_lock(self):
+        """Serialize channel directory replacements across application processes."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.parent / ".channels.write.lock"
+        with lock_path.open("a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                handle.write(b"\0")
+                handle.flush()
+                deadline = time.monotonic() + 15
+                while True:
+                    try:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    @contextmanager
+    def edit(self, *, repair=False):
+        """Lock the entire read/modify/write, including remote merges."""
+        with self.lock:
+            self._load()
+            if self.storage_degraded and not repair:
+                raise RuntimeError(self.storage_error)
+            before = self.data
+            self.data = copy.deepcopy(before)
+            try:
+                yield
+            except BaseException:
+                self.data = before
+                self._stamp = None
+                raise
+
+    def sync_snapshot(self):
+        with self.lock:
+            self._load()
+            return self.list()["channels"], set(self.data.get("removed", [])), not self.storage_degraded
+
+    def _flush(self, data: dict | None = None, *, removed=()) -> None:
         data = self.data if data is None else data
         keys = {row["key"] for row in data["channels"]}
         data = {**data, "topics": [row for row in data.get("topics", self.data.get("topics", []))
                                   if row["channel"] in keys]}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        # Persist deliberate removals with the same atomic commit as the rows.
+        # Absence alone (including after a rescan) never authorizes deletion.
+        missing = set(self.data.get("removed", ())).union(removed)
+        data["removed"] = sorted(missing - keys - {row["key"] for row in data["topics"]})
+        temporary = self.path.with_name(f".{self.path.name}.{uuid4().hex}.tmp")
+        with self._process_write_lock():
+            try:
+                with temporary.open("w", encoding="utf-8", newline="") as handle:
+                    json.dump(data, handle, ensure_ascii=False, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                temporary.replace(self.path)
+                stamp = self.path.stat()
+                self._stamp = (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    logging.warning("频道列表临时文件清理失败: %s", temporary)
         self.data = data
+        self.storage_degraded = False
+        self.storage_error = ""
 
     def merge_joined(self, rows: list[dict]) -> dict:
         """Commit one completed scan; preserve presets, custom labels and absent channels."""
-        with self.lock:
-            merged = copy.deepcopy(self.data["channels"])
+        with self.edit(repair=True):
+            merged = self.data["channels"]
             by_key = {row["key"]: row for row in merged}
             added, updated = 0, 0
             seen = set()
@@ -185,7 +291,7 @@ class ChannelDirectory:
         if not value:
             return None
         key = channel_key(value)
-        with self.lock:
+        with self.edit():
             for row in self.data["channels"]:
                 if row["key"] == key:
                     changed = False
@@ -208,6 +314,7 @@ class ChannelDirectory:
     def list(self, active_url: str = "", topic_id: int = 0) -> dict:
         active = channel_key(active_url) if active_url else ""
         with self.lock:
+            self._load()
             rows = [copy.deepcopy(row) for row in self.data["channels"]]
             for row in rows:
                 row["topics"] = self.topics(row["key"])
@@ -229,6 +336,7 @@ class ChannelDirectory:
 
     def topics(self, key: str) -> list[dict]:
         with self.lock:
+            self._load()
             rows = [copy.deepcopy(row) for row in self.data.get("topics", [])
                     if row["channel"] == channel_key(key)]
             return sorted(rows, key=lambda row: (row["topic_id"] != 1, row["title"].casefold(), row["topic_id"]))
@@ -243,18 +351,20 @@ class ChannelDirectory:
     def merge_topics(self, key: str, rows: list[dict]) -> None:
         """Replace a completed topic scan atomically; failures retain the old list."""
         key = channel_key(key)
-        with self.lock:
+        with self.edit():
             self.get(key)
             topics = {row["topic_id"]: self._topic(key, row) for row in rows}
-            data = copy.deepcopy(self.data)
+            removed = [row["key"] for row in self.data["topics"] if row["channel"] == key]
+            data = self.data
             data["topics"] = [row for row in data["topics"] if row["channel"] != key] + list(topics.values())
             parent = next(row for row in data["channels"] if row["key"] == key)
             parent.update(kind="forum", forum=True, topics_scanned_at=utc_now(), updated_at=utc_now())
-            self._flush(data)
+            self._flush(data, removed=removed)
 
     def get(self, key: str) -> dict:
         value = channel_key(key)
         with self.lock:
+            self._load()
             row = next((row for row in self.data["channels"] if row["key"] == value), None)
             if row is None:
                 raise ValueError("频道不在已保存列表中")
@@ -264,7 +374,7 @@ class ChannelDirectory:
         value = str(url or "").strip()
         key = channel_key(value)
         label = self._valid_name(name)
-        with self.lock:
+        with self.edit():
             if any(row["key"] == key for row in self.data["channels"]):
                 raise ValueError("该频道已经保存")
             row = self._record(key, self.canonical_url(key), label)
@@ -277,7 +387,7 @@ class ChannelDirectory:
         if not label:
             raise ValueError("频道名称不能为空")
         value = channel_key(key)
-        with self.lock:
+        with self.edit():
             row = next((row for row in self.data["channels"] if row["key"] == value), None)
             if row is None:
                 raise ValueError("频道不在已保存列表中")
@@ -292,11 +402,11 @@ class ChannelDirectory:
         active = channel_key(active_url) if active_url else ""
         if value == active:
             raise ValueError("当前频道不能删除，请先切换到其他频道")
-        with self.lock:
+        with self.edit():
             index = next((index for index, row in enumerate(self.data["channels"])
                           if row["key"] == value), None)
             if index is None:
                 raise ValueError("频道不在已保存列表中")
             row = self.data["channels"].pop(index)
-            self._flush()
+            self._flush(removed=[value, *(topic["key"] for topic in self.topics(value))])
             return copy.deepcopy(row)

@@ -4,16 +4,17 @@ Windows 本地素材工作台：从 Telegram 频道读取 ZIP/RAR，下载并校
 
 ## 当前交付
 
-- **Windows 安装版：v0.67.0**。Telegram 代理支持浏览器 Ghelper 与本地代理并行检测，按 Telegram 实测握手延迟自动选择可用线路。
+- **Windows 安装版：v0.68.0**。在 v0.67.0 代理兼容基础上，补强云端同步、频道缓存、头像缓存和自动更新的安全边界。
 - **云端同步：固定同步密码 + 一个共享业务空间**。客户默认离线运行，连接成功后同步业务记录和预览图片；下载、Telegram 登录、夸克上传仍在客户电脑执行。
 - **服务器：Docker 网关 + 现有 MySQL**。服务器保存数据库和同步密码哈希，不向客户分发数据库密码或 SSH 密钥。
 - v0.67.0 修复 Ghelper HTTP/2 代理兼容：解决浏览器能上网、工作台却返回 HTTP 400 的问题，并用于检测、首次登录与下载转发。
+- v0.68.0 防止损坏的频道缓存或暂时不可读的头像生成误删同步记录；自动更新会等待频道请求、TDLib、夸克/千牛和云同步完全空闲。
 
 已知边界：不支持闲鱼自动发布、持续后台监听、跨引擎断点续传、多用户权限管理或云端代替客户电脑执行 Telegram/夸克任务。
 
 ## 安装与更新
 
-[下载最新版 Windows 客户端（v0.67.0）](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.67.0/XianYuMaterialDesktop-Setup-0.67.0.exe)
+[下载最新版 Windows 客户端（v0.68.0）](https://github.com/zhanzongxiang/xianyushanghuo/releases/download/v0.68.0/XianYuMaterialDesktop-Setup-0.68.0.exe)
 
 普通客户只需首次下载这一个 EXE 并完成安装，不需要另装 Python、Node.js 或 Electron。当前安装版适用于
 Windows 10/11 64 位；首次启动可全新开始，也可以导入旧版 `test.local.json`，导入会保留旧素材目录和历史记录。
@@ -116,26 +117,19 @@ RAR 校验需要 7-Zip/UnRAR；夸克网页上传需要可用的 Chromium/Chrome
 .\build_desktop.ps1
 ```
 
-脚本会先构建 Python 后台，再运行桌面测试和安装包验收，输出目录为 `outputs/XianYuMaterialDesktop_v67_installer/`；同名产物不会覆盖。发布时同时提供 EXE、`.blockmap` 和 `latest.yml`。
+脚本会先构建 Python 后台，再运行桌面测试和安装包验收，输出目录为 `outputs/XianYuMaterialDesktop_v68_installer/`；同名产物不会覆盖。发布时同时提供 EXE、`.blockmap` 和 `latest.yml`。
 
 构建完整目录式便携版：
 
 ```powershell
-.\build_portable.ps1 -Name XianYuMaterialPipeline_v67
+.\build_portable.ps1 -Name XianYuMaterialPipeline_v68_sync_safety_backend
 ```
 
 便携包必须整体保留，使用其中的 `start_ui.cmd` 启动。构建和分发白名单会拒绝真实配置、账号 session、Cookie、浏览器 profile、日志和业务数据进入产物。
 
 ## 验证与限制
 
-本次频道头像修复已执行：
-
-- 频道头像、频道目录和账号频道扫描相关测试共 29 项通过。
-- 头像刷新失败会保留旧缓存；图片请求失败会回退为频道首字母或默认图标，并同步刷新频道选择器、侧边栏和频道管理列表。
-- 频道选择器浏览器验收脚本已更新为当前“来源频道”管理入口；后续云同步 fixture 与当前界面不一致，未作为头像功能通过依据。
-- 版本已提升为 v0.67.0，安装包构建与发布验证以本次发布说明为准。
-
-本次更新版本为 v0.67.0。安装分发验证、真实 Telegram 下载、夸克上传和另一台客户电脑安装的验证范围见 [发布说明](docs/release-v0.67.0.md)。
+本次更新版本为 v0.68.0。同步保护、频道目录、头像缓存和自动更新的回归验证，以及安装分发、真实 Telegram 下载、夸克上传和另一台客户电脑安装的未验证范围见 [发布说明](docs/release-v0.68.0.md)。
 
 ## 项目文档
 

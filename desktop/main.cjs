@@ -92,7 +92,8 @@ async function beforeUpdateInstall() {
   const state = await response.json();
   const dirty = await window.webContents.executeJavaScript(
     "Boolean(document.getElementById('config-dirty')?.textContent || window.ProductDrafts?.hasUnsaved() || document.getElementById('draft-template-dialog')?.open)");
-  if (state.running || state.telegram_login?.active || dirty) return false;
+  if (state.running || state.telegram_login?.active || dirty
+    || (Array.isArray(state.busy_reasons) && state.busy_reasons.length)) return false;
   quitting = true;
   window.setTitle('正在保存并更新 · ' + TITLE);
   try {

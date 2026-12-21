@@ -5,12 +5,10 @@ import copy
 from contextlib import contextmanager
 import json
 import logging
-import os
 import threading
-import time
 from pathlib import Path
-from uuid import uuid4
 
+from .channel_storage import channel_write_lock, write_channel_json
 from .models import utc_now
 from .model_grouping import annotate_model_groups
 from .workbench import channel_key, image_type, image_version
@@ -30,71 +28,9 @@ class ChannelCatalog:
         self.data = self._empty("")
 
     @contextmanager
-    def _process_write_lock(self):
-        """Serialize catalog replacements across multiple application processes."""
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        lock_path = self.output_dir / ".channel-catalog.write.lock"
-        with lock_path.open("a+b") as handle:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                handle.write(b"\0")
-                handle.flush()
-                deadline = time.monotonic() + 15
-                while True:
-                    try:
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.05)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                if os.name == "nt":
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    def _write_catalog(self, path: Path, value: dict) -> None:
-        """Write JSON atomically, tolerating short Windows file-sharing conflicts."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._process_write_lock():
-            temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-            try:
-                with temporary.open("w", encoding="utf-8", newline="") as handle:
-                    json.dump(value, handle, ensure_ascii=False, indent=2)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                last_error = None
-                for delay in (0, 0.05, 0.1, 0.2, 0.4, 0.8, 1.2, 2.0):
-                    if delay:
-                        time.sleep(delay)
-                    try:
-                        os.replace(temporary, path)
-                        last_error = None
-                        break
-                    except PermissionError as error:
-                        last_error = error
-                        if getattr(error, "winerror", None) not in {5, 32} and getattr(error, "errno", None) not in {13, 16}:
-                            raise
-                if last_error is not None:
-                    raise last_error
-            finally:
-                try:
-                    temporary.unlink()
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    logging.warning("频道缓存临时文件清理失败: %s", temporary)
+    def edit(self):
+        with self.lock, channel_write_lock(self.output_dir / ".channel-catalog.write.lock"):
+            yield
 
     @staticmethod
     def _empty(channel: str) -> dict:
@@ -156,7 +92,7 @@ class ChannelCatalog:
 
     def recover_interrupted(self, channel: str | None = None) -> int:
         """Call only at startup or after the channel's media worker has stopped."""
-        with self.lock:
+        with self.edit():
             sources = ([self._path(channel_key(channel)), self.path] if channel else
                        [*self.catalog_root.glob("*.json"), self.path])
             recovered = 0
@@ -176,7 +112,7 @@ class ChannelCatalog:
                         recovered += 1
                         changed = True
                 if changed:
-                    self._write_catalog(path, current)
+                    write_channel_json(path, current)
             return recovered
 
     @staticmethod
@@ -268,9 +204,9 @@ class ChannelCatalog:
     def snapshot(self, channel: str, *, exclude_forwarded_posts: bool = False) -> dict:
         with self.lock:
             current = self._current(channel)
-            annotate_model_groups(current["messages"])
             rows = copy.deepcopy([row for row in current["messages"]
                                   if not exclude_forwarded_posts or not row.get("forwarded", False)])
+            annotate_model_groups(rows)
             for row in rows:
                 cover = self._cover(row)
                 full = self._cover(row, full=True)
@@ -331,7 +267,7 @@ class ChannelCatalog:
                                 "has_more": current["has_more"]})
 
     def merge(self, channel: str, page: dict, *, older: bool = False) -> None:
-        with self.lock:
+        with self.edit():
             key = channel_key(channel)
             peer, topic_id = split_scope(key)
             current = self._current(key)
@@ -363,4 +299,4 @@ class ChannelCatalog:
                          "scanned_at": utc_now()}
             annotate_model_groups(self.data["messages"])
             target = self._path(key)
-            self._write_catalog(target, self.data)
+            write_channel_json(target, self.data)

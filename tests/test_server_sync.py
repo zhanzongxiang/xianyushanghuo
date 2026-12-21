@@ -288,8 +288,26 @@ def test_incomplete_channel_read_does_not_create_delete_tombstone(tmp_path, serv
     assert stored is not None and json.loads(stored[0]) is not None
 
 
+def test_repaired_directory_does_not_delete_unscanned_channels_or_topics(tmp_path, service):
+    first = desktop(tmp_path / "first", service)
+    first.channels.add("manual", "Manual")
+    first.channels.merge_topics("manual", [{"topic_id": 7, "title": "Archives"}])
+    settled(first)
+    first.channels.path.write_text("{broken", encoding="utf-8")
+    restarted = desktop(tmp_path / "first", service)
+    restarted.channels.merge_joined([{"key": "other", "target": "other", "title": "Other"}])
+    assert not restarted.channels.storage_degraded
+    settled(restarted)
+
+    receiver = desktop(tmp_path / "receiver", service)
+    settled(receiver)
+    assert {row["key"] for row in receiver.channels.list()["channels"]} == {"manual", "other"}
+    assert receiver.channels.get_topic("manual", 7)["title"] == "Archives"
+
+
 def test_missing_avatar_cache_preserves_previous_remote_digest(tmp_path, service):
     app = desktop(tmp_path / "desktop", service)
+    app.channels.add("old_channel")
     avatar_root = app.config.output_dir / ".channel-avatars"
     avatar_root.mkdir(parents=True, exist_ok=True)
     avatar = avatar_root / "123.jpg"
@@ -305,6 +323,11 @@ def test_missing_avatar_cache_preserves_previous_remote_digest(tmp_path, service
     records = reloaded.sync.collect()
     assert not reloaded.sync.last_collect_complete
     assert records["channels", "models"].get("avatar_digest") == hashlib.sha256(JPEG).hexdigest()
+    reloaded.channels.remove("old_channel")
+    settled(reloaded)
+    receiver = desktop(tmp_path / "receiver", service)
+    settled(receiver)
+    assert [row["key"] for row in receiver.channels.list()["channels"]] == ["models"]
 
 
 @pytest.mark.parametrize("choice,expected", [("server", "First edit"), ("local", "Second edit")])

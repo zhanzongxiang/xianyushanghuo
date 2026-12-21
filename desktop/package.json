@@ -2,7 +2,7 @@
   "name": "xianyu-material-desktop",
   "version": "0.68.0",
   "private": true,
-  "description": "Desktop host for the XianYu material workbench",
+  "description": "闲鱼素材工作台：按模型整理 Telegram 素材，上传夸克网盘，制作商品草稿并批量推送到淘宝仓库（未上架）。",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",

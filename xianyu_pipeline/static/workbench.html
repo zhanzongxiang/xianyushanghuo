@@ -104,7 +104,7 @@
         <div class="drafts-workspace">
           <section class="draft-queue" aria-label="草稿队列">
             <div id="draft-tabs" class="draft-tabs" role="group" aria-label="筛选草稿状态"></div>
-            <div class="draft-search"><i data-lucide="search"></i><input id="draft-search" type="search" placeholder="搜索商品、文件或消息 ID" aria-label="搜索商品草稿"></div>
+            <div class="draft-search"><i data-lucide="search"></i><input id="draft-search" type="search" placeholder="搜索商品、文件或商品 / 消息 ID" aria-label="搜索商品草稿"></div>
             <div class="draft-selection"><label><input id="draft-select-all" type="checkbox">全选当前列表</label><span id="draft-list-count"></span></div>
             <div id="draft-list" class="draft-list"></div>
             <div id="draft-list-empty" class="draft-empty" hidden><i data-lucide="notebook-pen"></i><h2>暂无商品草稿</h2><p>从已上传的素材中添加</p></div>
@@ -161,6 +161,7 @@
           <label class="channel-transfer-filter"><i data-lucide="list-filter"></i><select id="channel-transfer-filter" aria-label="筛选消息处理状态"><option value="all">全部状态</option><option value="new">未下载</option><option value="downloaded">已下载</option><option value="transferred">已转存夸克</option></select></label>
           <select id="channel-format" aria-label="文件格式"><option value="all">全部格式</option><option value="rar">RAR</option><option value="zip">ZIP</option></select>
           <select id="channel-sort" aria-label="资源排序"><option value="latest">最新发布</option><option value="size">文件从小到大</option><option value="name">名称 A → Z</option></select>
+          <select id="channel-group-mode" aria-label="资源分组"><option value="model">按模型合并</option><option value="file">逐个文件</option></select>
           <div class="catalog-modes" role="group" aria-label="展示方式"><button id="channel-grid-mode" type="button" class="icon-button" title="画廊视图" aria-label="画廊视图" aria-pressed="true"><i data-lucide="layout-grid"></i></button><button id="channel-list-mode" type="button" class="icon-button" title="紧凑列表" aria-label="紧凑列表" aria-pressed="false"><i data-lucide="list"></i></button></div>
         </div>
         <div class="catalog-filter-line"><div id="channel-status-tabs" class="catalog-tabs" role="group" aria-label="资源处理状态"></div><span id="channel-scan-status" role="status">尚未读取频道</span></div>
@@ -181,11 +182,13 @@
             <button id="resource-picture" class="resource-picture" type="button" title="放大图片" aria-label="放大资源图片"></button>
             <div class="resource-picture-note"><span id="resource-picture-status"></span><button id="resource-zoom" class="icon-button" type="button" title="放大图片" aria-label="放大图片"><i data-lucide="expand"></i></button></div>
             <h3 id="resource-title"></h3><div id="resource-badges" class="channel-message-badges"></div>
+            <section id="resource-versions-section" class="resource-detail-section" hidden><h4>版本与下载文件</h4><p class="model-download-note">选择需要的版本；分卷需全部下载。下方状态以每个原文件为准。</p><div id="resource-versions"></div><p id="resource-version-summary" role="status"></p></section>
             <section class="resource-detail-section"><h4>原文件</h4><p id="resource-filename"></p><dl><dt>文件大小</dt><dd id="resource-size"></dd><dt>类型</dt><dd id="resource-format"></dd></dl><p id="resource-model-group" class="resource-model-group" hidden></p><p id="resource-series" class="resource-series" hidden></p></section>
             <section class="resource-detail-section"><h4>来源与关联</h4><dl><dt>来源</dt><dd id="resource-channel"></dd><dt>文件消息</dt><dd><button id="resource-copy-id" class="text-button" type="button" title="复制消息 ID"><span id="resource-mid"></span><i data-lucide="copy"></i></button></dd><dt>预览图消息</dt><dd id="resource-photo-id"></dd><dt>图片关联</dt><dd id="resource-association"></dd><dt>发布时间</dt><dd id="resource-date"></dd></dl><a id="resource-source" class="text-button" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>查看 Telegram 原消息</a></section>
             <section id="resource-caption-section" class="resource-detail-section" hidden><h4>消息正文</h4><p id="resource-caption"></p></section>
             <section class="resource-detail-section"><h4>存储位置</h4><dl><dt>本地下载</dt><dd id="resource-local"></dd><dt>上传目标</dt><dd id="resource-cloud"></dd></dl><div class="resource-detail-links"><a id="resource-cloud-link" class="text-button" target="_blank" rel="noopener noreferrer" hidden><i data-lucide="cloud"></i>查看夸克</a><button id="resource-task" class="text-button" type="button" hidden><i data-lucide="list-checks"></i>任务记录</button></div></section>
           </div>
+          <p id="resource-action-error" class="error-note" role="alert" hidden></p>
           <div class="resource-detail-actions"><button id="resource-download" type="button"><i data-lucide="arrow-down-to-line"></i><span>仅下载</span></button><button id="resource-download-upload" type="button" class="primary"><i data-lucide="cloud-upload"></i>下载并上传</button></div>
         </aside>
         <footer class="channel-batch">
@@ -406,8 +409,9 @@
             <p class="draft-muted">可用变量：{title}、{filename}、{format}。修改模板仅影响后续新增资料。</p>
             <label class="draft-check"><input id="dt-auto-create" type="checkbox">夸克上传成功后自动整理商品资料</label>
             <label class="draft-check"><input id="dt-auto-save" type="checkbox">资料完整后自动保存到所选千牛位置</label>
-            <label>千牛商品发布页面<input id="dt-url" type="url" placeholder="https://" maxlength="2048"></label>
-            <label>保存位置<select id="dt-target"><option value="draft">千牛草稿（自定义页面）</option><option value="warehouse">仓库中的未上架商品（淘宝复制商品页）</option></select></label>
+            <label>保存位置<select id="dt-target"><option value="warehouse">淘宝仓库（未上架，推荐）</option><option value="draft">千牛草稿箱（自定义页面）</option></select></label>
+            <label><span id="dt-url-label">千牛商品发布页面</span><input id="dt-url" type="url" placeholder="https://" maxlength="2048" aria-describedby="dt-target-help"></label>
+            <p id="dt-target-help" class="draft-muted"></p>
             <details class="draft-adapter-settings"><summary>千牛页面适配</summary><p class="draft-muted">自动保存需要实际店铺页面的控件选择器及草稿成功回执。未配置时可先编辑并导出资料。</p><label>页面控件（JSON）<textarea id="dt-selectors" rows="7" spellcheck="false" placeholder='{"shop":"","title":"","price":"","stock":"","category":"","description":"","images":"","save":"","success":""}'></textarea></label></details>
             <p id="dt-error" class="error-note" role="alert" hidden></p>
           </div>
@@ -416,7 +420,29 @@
       </dialog>
       <dialog id="draft-import-dialog" class="draft-dialog" aria-labelledby="draft-import-title"><div class="draft-dialog-head"><h2 id="draft-import-title">从素材库添加</h2><button type="button" class="icon-button" data-draft-close title="关闭" aria-label="关闭"><i data-lucide="x"></i></button></div><div class="draft-dialog-body"><p id="draft-import-note" class="draft-muted"></p><div id="draft-import-list"></div><p id="draft-import-error" class="error-note" role="alert" hidden></p></div><div class="draft-dialog-foot"><button type="button" data-draft-close>取消</button><button id="draft-import-confirm" type="button" class="primary"><i data-lucide="plus"></i>整理商品资料</button></div></dialog>
       <dialog id="draft-image-dialog" class="draft-dialog draft-image-dialog" aria-label="商品大图"><div class="draft-dialog-head"><h2>商品图片</h2><button type="button" class="icon-button" data-draft-close title="关闭大图" aria-label="关闭大图"><i data-lucide="x"></i></button></div><img id="draft-large-image" alt="商品大图"></dialog>
-      <dialog id="draft-confirm-dialog" class="draft-dialog" aria-labelledby="draft-confirm-title"><form id="draft-confirm-form"><div class="draft-dialog-head"><h2 id="draft-confirm-title">核对千牛保存结果</h2><button type="button" class="icon-button" data-draft-close title="关闭" aria-label="关闭"><i data-lucide="x"></i></button></div><div class="draft-dialog-body"><label>千牛中的草稿页面地址<input id="draft-confirm-url" type="url" required></label><label class="draft-check"><input id="draft-confirm-checked" type="checkbox" required>已在千牛核对商品标题、店铺和草稿内容</label><p id="draft-confirm-error" class="error-note" hidden></p></div><div class="draft-dialog-foot"><button type="button" data-draft-close>取消</button><button type="submit" class="primary"><i data-lucide="check"></i>记录核对结果</button></div></form></dialog>
+      <dialog id="draft-preflight-dialog" class="draft-dialog" aria-labelledby="draft-preflight-title">
+        <div class="draft-dialog-head"><h2 id="draft-preflight-title">推送前检查</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭"><i data-lucide="x"></i></button></div>
+        <div class="draft-dialog-body">
+          <strong id="draft-preflight-shop"></strong>
+          <p id="draft-preflight-summary" class="draft-muted" role="status"></p>
+          <div id="draft-preflight-list"></div>
+          <p id="draft-preflight-error" class="error-note" role="alert" hidden></p>
+        </div>
+        <div class="draft-dialog-foot"><button type="button" data-draft-close>返回编辑</button><button id="draft-preflight-submit" class="primary" type="button" disabled>推送通过项</button></div>
+      </dialog>
+      <dialog id="draft-confirm-dialog" class="draft-dialog" aria-labelledby="draft-confirm-title">
+        <form id="draft-confirm-form">
+          <div class="draft-dialog-head"><h2 id="draft-confirm-title">核对千牛保存结果</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭"><i data-lucide="x"></i></button></div>
+          <div class="draft-dialog-body">
+            <p id="draft-confirm-context" class="draft-muted"></p>
+            <label>核对结果<select id="draft-confirm-result"><option value="saved">已找到，记录保存结果</option><option value="absent">确认未创建，恢复编辑</option></select></label>
+            <label><span id="draft-confirm-label">千牛中的草稿页面地址</span><input id="draft-confirm-url" type="url" required></label>
+            <label class="draft-check"><input id="draft-confirm-checked" type="checkbox" required><span id="draft-confirm-description"></span></label>
+            <p id="draft-confirm-error" class="error-note" role="alert" hidden></p>
+          </div>
+          <div class="draft-dialog-foot"><button type="button" data-draft-close>取消</button><button id="draft-confirm-submit" type="submit" class="primary">记录核对结果</button></div>
+        </form>
+      </dialog>
       <footer class="footer"><span id="footer-context">本地工作空间</span><span id="last-sync">尚未同步</span></footer>
     </main>
   </div>

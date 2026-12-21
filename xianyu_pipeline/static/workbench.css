@@ -1429,6 +1429,24 @@ body[data-view=messages] .notice { flex-shrink: 0; }
 }
 .resource-variant { display: block; max-width: 100%; color: var(--muted); font-size: 11px; margin-top: 3px; }
 
+.model-open-button { display: flex; align-items: center; gap: 2px; padding: 4px 6px; min-height: 28px; flex-shrink: 0; font-size: 11px; color: var(--green-text); }
+.model-open-button .lucide { width: 13px; height: 13px; }
+.model-download-note, .model-version-note, #resource-version-summary { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 8px 0; }
+.model-version { padding: 10px; margin: 10px 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-alt); min-width: 0; }
+.model-version-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.model-version-head label { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.model-version-head input { margin: 0; flex-shrink: 0; }
+.model-version-head strong { overflow-wrap: anywhere; }
+.model-version-head button { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; min-height: 28px; padding: 4px 7px; }
+.model-version-head .lucide { width: 13px; height: 13px; }
+.model-file { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.model-file-copy { flex: 1; min-width: 0; }
+.model-file-copy > button { display: block; width: 100%; border: 0; background: none; box-shadow: none; padding: 0; min-height: 24px; color: var(--ink); font-size: 11px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.model-file-copy > button:hover, .model-file.active .model-file-copy > button { color: var(--green-text); }
+.model-file small { display: block; color: var(--muted); font-size: 10px; margin-bottom: 4px; }
+.model-file > .icon-button { width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 5px; flex-shrink: 0; }
+#resource-action-error { margin: 0; padding: 10px 18px; border-top: 1px solid var(--line); overflow-wrap: anywhere; font-size: 12px; }
+
 .channel-message-operation {
   display: flex;
   flex-direction: row;
@@ -2115,7 +2133,9 @@ dialog::backdrop {
 /* ===========================
    Streamlined Minimalist Dark Overrides (De-cluttered Layout)
    =========================== */
-.app { grid-template-columns: 214px minmax(0, 1fr); }
+@media (min-width: 901px) {
+  .app { grid-template-columns: 214px minmax(0, 1fr); }
+}
 @media (max-width: 900px) {
   body[data-view=settings] .app { grid-template-columns: 64px minmax(0, 1fr); }
 }

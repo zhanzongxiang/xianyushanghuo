@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+from pathlib import Path
 import threading
 from urllib.parse import urlencode
 
@@ -86,8 +87,24 @@ def test_square_previews_keep_full_subject_and_original(tmp_path):
 def test_save_target_requires_explicit_setting():
     config = PipelineConfig()
     assert config.qianniu_save_target == 'draft'
+    for name in ("pipeline.example.json", "test.example.json"):
+        fresh = PipelineConfig.from_json(Path(__file__).resolve().parents[1] / "config" / name)
+        assert fresh.qianniu_save_target == "warehouse" and not fresh.qianniu_auto_save_draft
     with pytest.raises(ValueError):
         replace(config, qianniu_save_target='online')
+
+
+def test_image_names_survive_cover_reordering(tmp_path):
+    sources = [tmp_path / "red.png", tmp_path / "blue.png"]
+    for image in sources:
+        Image.new("RGB", (20, 30), image.stem).save(image)
+    assert square_images(sources, tmp_path) == square_images(sources[::-1], tmp_path)[::-1]
+
+
+def test_rejects_different_copy_template():
+    adapter = TaobaoWarehouseAdapter(PipelineConfig(qianniu_publish_url=URL), threading.Event())
+    with pytest.raises(ValueError, match="模板商品"):
+        adapter.assert_template(URL + "0")
 
 
 @pytest.fixture(scope='module')
@@ -102,7 +119,7 @@ def browser():
 
 @pytest.mark.parametrize('checked,body_change,expected', [
     (True, {}, 'ok'), (False, {}, 'blocked'), (True, {'startTime': {'type': 0, 'shelfTime': None}}, 'blocked'),
-    (True, {}, 'pending'),
+    (True, {}, 'pending'), (True, {}, 'persistence_failure'), (True, {}, 'changed_endpoint'),
 ])
 def test_real_browser_submission_guard(browser, monkeypatch, checked, body_change, expected):
     from playwright.sync_api import Route
@@ -110,19 +127,27 @@ def test_real_browser_submission_guard(browser, monkeypatch, checked, body_chang
     html = '''<meta charset="utf-8"><div class="UserArea_accountWrap__test"><div class="UserArea_shopName__test">离线测试店</div></div>
       <div id="sell-field-startTime"><label><input type="radio" CHECKED><span>放入仓库</span></label></div>
       <button onclick="fetch('/sell/v2/submit.htm',{method:'POST',body:window.payload}).then(r=>r.json()).then(()=>window.afterReceipt()).catch(()=>{})">提交宝贝信息</button>'''.replace('CHECKED', 'checked' if checked else '')
-    context = browser.new_context()
+    if expected == "changed_endpoint":
+        html = html.replace("/sell/v2/submit.htm", "/sell/v3/create.htm")
+    context = browser.new_context(offline=True)
     page = context.new_page()
     page.route(URL, lambda route: route.fulfill(content_type='text/html; charset=utf-8', body=html))
     page.goto(URL)
     page.evaluate('(value)=>window.payload=value',payload)
     stop = threading.Event()
     page.expose_function('afterReceipt', lambda: stop.set() if expected == 'pending' else None)
-    writes=[]
+    writes, candidates = [], []
+    def before_send(item_id):
+        candidates.append(item_id)
+        if expected == "persistence_failure":
+            raise OSError("fixture disk unavailable")
+
     def fulfilled(route, **kwargs):
+        assert candidates == ["654321"]
         writes.append(route.request.post_data)
         route.fulfill(content_type='application/json', body=json.dumps({} if expected == 'pending' else receipt()))
     monkeypatch.setattr(Route, 'continue_', fulfilled)
-    adapter=TaobaoWarehouseAdapter(PipelineConfig(),stop)
+    adapter=TaobaoWarehouseAdapter(PipelineConfig(),stop, before_send)
     try:
         if expected=='ok':
             assert adapter.submit(page,ROW)['confirmed_by']=='warehouse_receipt'
@@ -136,5 +161,6 @@ def test_real_browser_submission_guard(browser, monkeypatch, checked, body_chang
             with pytest.raises(ValueError):
                 adapter.submit(page,ROW)
             assert not writes
+            assert candidates == (["654321"] if expected == "persistence_failure" else [])
     finally:
         context.close()

@@ -42,10 +42,14 @@ def check_view(page, fixture, origin, label, unique):
     assert page.locator("#data-cloud-disconnect").is_visible()
     ui.refresh(page, fixture)
     assert page.locator("#channel_message_limit").input_value() == "37"
+    page.locator("#data_server_url").fill("https://draft.example.com")
     page.locator("#data-cloud-disconnect").click()
     page.wait_for_function("document.getElementById('data-cloud-disconnect').hidden")
     assert not fixture.config["data_server_enabled"]
     assert page.locator("#channel_message_limit").input_value() == "37"
+    assert page.locator("#data_server_url").input_value() == "https://draft.example.com"
+    assert fixture.config["data_server_url"] == "https://sync.example.com"
+    assert page.locator("#config-dirty").inner_text() == "未保存更改"
     assert page.locator("#data_server_token").input_value() == "********"
     ui.assert_no_overflow(page, f"{label}: cloud settings")
     screenshot = ui.ARTIFACTS / f"cloud-sync-{unique}-{label}.png"

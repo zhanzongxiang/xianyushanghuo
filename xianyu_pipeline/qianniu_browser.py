@@ -5,12 +5,13 @@ import re
 import logging
 import math
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from .browser_download import DownloadCancelled
 from .browser_profiles import launch_browser_context
 from .product_drafts import missing_fields, validate_qianniu_url
-from .qianniu_shop import QIANNIU_HOME_URL, ShopDetector
+from .qianniu_shop import QIANNIU_HOME_URL, ShopDetector, login_page
 from .runtime import validate_browser_path
 
 LOGIN_WAIT_SECONDS = 300
@@ -22,10 +23,28 @@ class QianniuSavePending(RuntimeError):
     """The save click may have reached the platform; do not create again."""
 
 
+class QianniuSessionError(RuntimeError):
+    """The entire batch needs the seller to restore the browser or shop."""
+
+
+def draft_save_succeeded(text: str) -> bool:
+    # A nearby “成功” may refer to an image upload, or be part of “未保存成功”.
+    message = re.sub(r"\s+", "", text).rstrip("。！!")
+    return re.fullmatch(
+        r"(?:商品|宝贝)?(?:"
+        r"草稿已?(?:保存成功|成功保存)"
+        r"|保?存[为至到入]?草稿箱?成功"
+        r"|已?成功保?存[为至到入]?草稿箱?"
+        r")", message,
+    ) is not None
+
+
 def validate_adapter(config):
     if not config.qianniu_shop_name.strip():
         raise ValueError("请先登录千牛识别并确认目标店铺，或在发布模板中填写店铺名称")
     validate_browser_path(config.browser_executable_path)
+    if config.qianniu_save_target == "warehouse" and not config.qianniu_publish_url:
+        raise ValueError("请在发布模板中填写千牛的淘宝复制商品页链接")
     validate_qianniu_url(config.qianniu_publish_url, required=True)
     if config.qianniu_save_target == "warehouse":
         from .qianniu_warehouse import validate_publish_url
@@ -39,6 +58,35 @@ def validate_adapter(config):
 class QianniuDraftAdapter:
     def __init__(self, config, stop_event):
         self.config, self.stop_event = config, stop_event
+        self._stack = self._context = None
+        self.on_submission = None
+
+    def __enter__(self):
+        self._stack = ExitStack()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self._stack.close()
+        except Exception:
+            logging.warning("千牛窗口清理未完成，保留已取得的保存结果", exc_info=True)
+        finally:
+            self._stack = self._context = None
+
+    def new_page(self):
+        from playwright.sync_api import sync_playwright
+        try:
+            if self._context is None:
+                playwright = self._stack.enter_context(sync_playwright())
+                self._context = launch_browser_context(
+                    playwright, self.config.qianniu_browser_profile, self.config.browser_executable_path,
+                    headless=False, accept_downloads=False,
+                    block_service_workers=self.config.qianniu_save_target == "warehouse")
+                self._stack.callback(self._context.close)
+            # Keep the initial tab alive between products; never reuse an edited form.
+            return self._context.new_page()
+        except Exception as exc:
+            raise QianniuSessionError("千牛浏览器不可用，已停止本批保存，请检查登录窗口") from exc
 
     def check_stop(self):
         if self.stop_event.is_set():
@@ -120,6 +168,10 @@ class QianniuDraftAdapter:
         raise ValueError("等待千牛登录超时（5 分钟）。请在程序打开的千牛窗口完成登录后重试")
 
     def save(self, row: dict, images: list[Path]):
+        if self._stack is None:
+            with self:
+                return self.save(row, images)
+        self.check_stop()
         validate_adapter(self.config)
         if missing_fields(row, require_shop=True):
             raise ValueError("请补充：" + "、".join(missing_fields(row, require_shop=True)))
@@ -127,26 +179,23 @@ class QianniuDraftAdapter:
             raise ValueError("草稿所属店铺与当前发布模板不一致")
         if len(images) != len(row["image_indices"]) or not all(path.is_file() for path in images):
             raise ValueError("所选商品图片缺失，请重新整理资料")
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            context = launch_browser_context(playwright, self.config.qianniu_browser_profile,
-                                             self.config.browser_executable_path, headless=False,
-                                             accept_downloads=False)
+        page = self.new_page()
+        try:
+            page.goto(self.config.qianniu_publish_url, wait_until="domcontentloaded", timeout=45000)
+            if login_page(page.url):
+                raise QianniuSessionError("千牛登录已失效，请重新登录后继续")
+            return self.fill_and_save(page, row, images)
+        finally:
             try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto(self.config.qianniu_publish_url, wait_until="domcontentloaded", timeout=45000)
-                return self.fill_and_save(page, row, images)
-            finally:
-                try:
-                    context.close()
-                except Exception:
-                    logging.warning("千牛窗口清理未完成，保留已取得的保存结果", exc_info=True)
+                page.close()
+            except Exception:
+                logging.warning("千牛商品页面关闭未完成", exc_info=True)
 
     def fill_and_save(self, page, row, images):
         self.check_stop()
         if self.config.qianniu_save_target == "warehouse":
             from .qianniu_warehouse import TaobaoWarehouseAdapter
-            return TaobaoWarehouseAdapter(self.config, self.stop_event).save(page, row, images)
+            return TaobaoWarehouseAdapter(self.config, self.stop_event, self.on_submission).save(page, row, images)
         selectors = self.config.qianniu_form_selectors
 
         def unique(name):
@@ -159,7 +208,7 @@ class QianniuDraftAdapter:
         validate_qianniu_url(page.url, required=True)
         shop = unique("shop")
         if shop.inner_text(timeout=5000).strip() != row["shop_name"]:
-            raise ValueError("当前千牛店铺与草稿目标不一致，请核对登录账号")
+            raise QianniuSessionError("当前千牛店铺与草稿目标不一致，请核对登录账号")
         for name in ("title", "price", "stock", "category", "description"):
             self.check_stop()
             control = unique(name)
@@ -189,9 +238,11 @@ class QianniuDraftAdapter:
             while time.monotonic() < deadline:
                 if receipt.is_visible():
                     text = receipt.inner_text(timeout=2000).strip()
-                    if re.search(r"草稿.{0,10}(?:保存成功|成功)|(?:保存成功|成功).{0,10}草稿", text):
+                    if draft_save_succeeded(text):
                         validate_qianniu_url(page.url, required=True)
                         return {"remote_url": page.url, "confirmed_by": "receipt"}
+                    if "草稿" in text and re.search(r"失败|未保存成功|未能保存|不成功|无法保存", text):
+                        raise RuntimeError("千牛提示草稿保存未成功")
                 self.check_stop()
                 page.wait_for_timeout(250)
             raise RuntimeError("未取得新的草稿保存成功回执")

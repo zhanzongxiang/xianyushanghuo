@@ -47,8 +47,9 @@ from .admin_auth import AuthHandlerMixin, AdminAuth, LOGOUT_HTML
 from .download_diagnostics import export_diagnostics
 from .naming import NameTranslator, validate_name, validate_naming_settings
 from .product_drafts import ProductDraftStore, DraftConflict, missing_fields, validate_qianniu_url
-from .qianniu_browser import QianniuDraftAdapter, QianniuSavePending, validate_adapter
+from .qianniu_browser import QianniuDraftAdapter, QianniuSavePending, QianniuSessionError, validate_adapter
 from .qianniu_shop import shop_name
+from .qianniu_warehouse import validate_publish_url, validate_warehouse_title, warehouse_edit_url, warehouse_item_id
 from .telegram_login import TelegramLogin, TelegramLoginBusy
 
 
@@ -910,7 +911,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         self.json_response({"message": str(exc)}, 400)
                 return
             if path in {"/api/drafts/create", "/api/drafts/save", "/api/drafts/template",
-                        "/api/drafts/confirm", "/api/qianniu/shop/confirm"}:
+                        "/api/drafts/preflight", "/api/drafts/confirm", "/api/drafts/reopen", "/api/qianniu/shop/confirm"}:
                 with state.control_lock:
                     try:
                         config = PipelineConfig.from_json(config_path)
@@ -964,16 +965,13 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                 raise ValueError("商品资料保存参数无效")
                             row = drafts.edit(arguments["id"], arguments["revision"], arguments["values"])
                             result = {"message": "商品资料已保存", "id": row["id"], "revision": row["revision"]}
+                        elif path == "/api/drafts/preflight":
+                            result = draft_preflight(arguments, config)
                         else:
-                            if set(arguments) != {"id", "revision", "remote_url", "confirm"} or arguments["confirm"] is not True:
-                                raise ValueError("请在千牛核对后确认")
-                            row = drafts.get(arguments["id"])
-                            if type(arguments["revision"]) is not int or arguments["revision"] != row["revision"] or row["status"] != "pending":
-                                raise DraftConflict("草稿状态已变化，请重新读取")
-                            url = validate_qianniu_url(arguments["remote_url"], required=True)
-                            drafts.update_status(row["id"], "saved", remote_url=url, saved_at=utc_now(),
-                                                 confirmed_by="manual", error="")
-                            result = {"message": "已记录人工核对结果"}
+                            if state.running:
+                                raise DraftConflict("请等待当前任务结束后核对")
+                            with drafts.lock:
+                                result = resolve_pending(arguments, reopen=path == "/api/drafts/reopen")
                     except DraftConflict as exc:
                         self.json_response({"message": str(exc)}, 409)
                         return
@@ -1318,21 +1316,10 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                     validate_browser_path(config.browser_executable_path)
                                 cloud_adapter(config)
                         if path == "/api/drafts/publish":
-                            validate_adapter(config)
-                            entries = arguments.get("entries")
-                            if (set(arguments) != {"entries"} or not isinstance(entries, list) or not 1 <= len(entries) <= 20):
-                                raise ValueError("请选择 1 至 20 条商品草稿")
-                            seen = set()
-                            for entry in entries:
-                                if not isinstance(entry, dict) or set(entry) != {"id", "revision"}:
-                                    raise ValueError("草稿参数无效")
-                                row = drafts.get(entry["id"])
-                                if row["id"] in seen:
-                                    raise ValueError("请勿重复选择商品草稿")
-                                seen.add(row["id"])
-                                if type(entry["revision"]) is not int or entry["revision"] != row["revision"]:
-                                    raise DraftConflict("商品资料已变化，请刷新列表")
-                                validate_publishable(row, config)
+                            report = draft_preflight(arguments, config)
+                            issues = [f"{item['title']}：{item['error']}" for item in report["items"] if item["error"]]
+                            if issues:
+                                raise ValueError("；".join(issues))
                         elif path == "/api/qianniu/login":
                             if set(arguments) - {"url", "shop_selector"}:
                                 raise ValueError("千牛登录参数无效")
@@ -1726,7 +1713,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             if final_status == "completed" and config.qianniu_auto_create_draft:
                 try:
                     row = drafts.create(transfers.get(identity), config)
-                    automatic_drafts.append(row["id"])
+                    if row["status"] == "ready" and not row.get("manual_retry"):
+                        automatic_drafts.append((row["id"], row["revision"]))
                     logging.info("上传后商品资料已整理：%s", source.name)
                 except Exception:
                     # Editorial failures must never roll back or repeat successful uploads.
@@ -1745,7 +1733,62 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
         if config.qianniu_auto_save_draft and automatic_drafts and not state.stop_event.is_set():
             with state.lock:
                 state.action = "drafts/publish"
-            save_product_drafts(automatic_drafts, config)
+            save_product_drafts(dict(automatic_drafts), config)
+
+    def resolve_pending(arguments, *, reopen):
+        row = drafts.get(arguments.get("id"))
+        if (type(arguments.get("revision")) is not int or arguments["revision"] != row["revision"]
+                or row["status"] != "pending"):
+            raise DraftConflict("草稿状态已变化，请重新读取")
+        if reopen:
+            if set(arguments) != {"id", "revision", "confirmed_absent"} or arguments["confirmed_absent"] is not True:
+                raise ValueError("请先核对目标店铺，确认未创建商品或草稿")
+            if row.get("remote_url") or row.get("saved_at") or row.get("confirmed_by"):
+                raise DraftConflict("已有保存回执，请核对已保存的商品")
+            drafts.update_status(row["id"], "editing" if missing_fields(row) else "ready",
+                                 error="", save_target="", warehouse_candidate_id="", template_item_id="",
+                                 manual_retry=True)
+            return {"message": "已恢复编辑，请核对后手动推送"}
+        warehouse = row.get("save_target") == "warehouse"
+        field = "item_id" if warehouse else "remote_url"
+        if set(arguments) != {"id", "revision", field, "confirm"} or arguments["confirm"] is not True:
+            raise ValueError("请在千牛核对后确认")
+        if warehouse:
+            url = warehouse_edit_url(arguments["item_id"])
+            drafts.check_item(row["id"], arguments["item_id"])
+        else:
+            url = validate_qianniu_url(arguments["remote_url"], required=True)
+        drafts.update_status(row["id"], "saved", remote_url=url, saved_at=utc_now(),
+                             confirmed_by="manual", error="", warehouse_candidate_id="")
+        return {"message": "已记录人工核对结果"}
+
+    def draft_preflight(arguments, config):
+        validate_adapter(config)
+        entries = arguments.get("entries")
+        if set(arguments) - {"entries", "destination"} or not isinstance(entries, list) or not 1 <= len(entries) <= 20:
+            raise ValueError("请选择 1 至 20 条商品草稿")
+        destination = {"target": config.qianniu_save_target, "shop": config.qianniu_shop_name.strip(),
+                       "url": config.qianniu_publish_url}
+        if "destination" in arguments and arguments["destination"] != destination:
+            raise DraftConflict("保存位置或模板已变化，请重新检查")
+        items, seen = [], set()
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {"id", "revision"}:
+                raise ValueError("草稿参数无效")
+            row = drafts.get(entry["id"])
+            if row["id"] in seen:
+                raise ValueError("请勿重复选择商品草稿")
+            seen.add(row["id"])
+            if type(entry["revision"]) is not int or entry["revision"] != row["revision"]:
+                raise DraftConflict("商品资料已变化，请刷新列表")
+            error = ""
+            try:
+                validate_publishable(row, config)
+            except (ValueError, OSError) as exc:
+                error = str(exc)
+            items.append({**entry, "title": row["title"] or row["filename"], "error": error,
+                          "price": row["price"], "stock": row["stock"], "images": len(row["image_indices"])})
+        return {"destination": destination, "items": items}
 
     def validate_publishable(row, config):
         if row["status"] not in {"ready", "attention", "editing"} or row.get("remote_url"):
@@ -1755,44 +1798,60 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             raise ValueError("请补充：" + "、".join(missing))
         if row["shop_name"] != config.qianniu_shop_name.strip():
             raise ValueError("草稿所属店铺与当前发布模板不一致")
+        if config.qianniu_save_target == "warehouse":
+            validate_warehouse_title(row["title"])
         task = transfers.get(row["task_id"])
-        if (task.get("upload_status") != "completed" or task.get("share_url") != row["share_url"]
+        if (task.get("record_removed_at") or task.get("remote_device") or task.get("cloud_delete_status") in {"deleting", "pending"}
+                or task.get("upload_status") != "completed" or not row["share_url"] or task.get("share_url") != row["share_url"]
                 or task.get("upload_remote_fid", "") != row.get("upload_remote_fid", "")):
             raise ValueError("关联的网盘文件或链接已变化，请先核对交付资料")
-        for index in row["image_indices"]:
-            drafts.preview(row["id"], index)
+        return [drafts.preview(row["id"], index)[0] for index in row["image_indices"]]
 
-    def save_product_drafts(identities, config, revisions=None):
-        adapter = QianniuDraftAdapter(config, state.stop_event)
-        for identity in identities:
-            if state.stop_event.is_set():
-                break
-            receipt_received = False
-            try:
-                with drafts.lock:
-                    row = drafts.get(identity)
-                    if revisions and row["revision"] != revisions[identity]:
-                        logging.warning("商品资料已编辑，跳过本次千牛提交：%s", identity)
-                        continue
-                    # Automatic runs skip records which have already been submitted.
-                    if row["status"] in {"saved", "pending"}:
-                        continue
-                    validate_publishable(row, config)
-                    drafts.update_status(identity, "saving", error="")
-                    images = [drafts.preview(identity, i)[0] for i in row["image_indices"]]
-                result = adapter.save(row, images)
-                receipt_received = True
-                drafts.update_status(identity, "saved", remote_url=result["remote_url"],
-                                     confirmed_by=result["confirmed_by"], saved_at=utc_now(), error="")
-                logging.info("千牛%s保存已确认：%s", "仓库商品" if result["confirmed_by"] == "warehouse_receipt" else "草稿", row["title"])
-            except Exception as exc:
-                drafts.update_status(identity, "pending" if receipt_received or isinstance(exc, QianniuSavePending) else "attention",
-                                     error=str(exc))
-                with state.lock:
-                    state.error = "部分商品草稿需要处理，请查看草稿详情"
-                logging.warning("千牛商品未确认保存：%s，%s", identity, exc)
-                if isinstance(exc, DownloadCancelled):
+    def save_product_drafts(revisions, config):
+        validate_adapter(config)
+        warehouse = config.qianniu_save_target == "warehouse"
+        template_id = validate_publish_url(config.qianniu_publish_url) if warehouse else ""
+        with QianniuDraftAdapter(config, state.stop_event) as adapter:
+            for identity, revision in revisions.items():
+                if state.stop_event.is_set():
                     break
+                receipt_received = False
+                try:
+                    with drafts.lock:
+                        row = drafts.get(identity)
+                        if row["revision"] != revision or row["status"] in {"saving", "saved", "pending"}:
+                            logging.warning("商品资料已变化，跳过本次千牛提交：%s", identity)
+                            continue
+                        images = validate_publishable(row, config)
+                        drafts.update_status(identity, "saving", error="", save_target=config.qianniu_save_target,
+                                             warehouse_candidate_id="", template_item_id=template_id)
+                    if warehouse:
+                        adapter.on_submission = lambda item_id, key=identity: drafts.record_submission(key, item_id)
+                    result = adapter.save(row, images)
+                    receipt_received = True
+                    with drafts.lock:
+                        if warehouse:
+                            if result["confirmed_by"] != "warehouse_receipt":
+                                raise ValueError("未收到仓库商品回执")
+                            drafts.check_item(identity, warehouse_item_id(result["remote_url"]))
+                        elif result["confirmed_by"] != "receipt":
+                            raise ValueError("未收到草稿回执")
+                        url = validate_qianniu_url(result["remote_url"], required=True)
+                        drafts.update_status(identity, "saved", remote_url=url, warehouse_candidate_id="",
+                                             confirmed_by=result["confirmed_by"], saved_at=utc_now(), error="")
+                    logging.info("千牛%s保存已确认：%s", "仓库商品" if warehouse else "草稿", row["title"])
+                except Exception as exc:
+                    uncertain = receipt_received or isinstance(exc, QianniuSavePending)
+                    with drafts.lock:
+                        current = drafts.get(identity)
+                        if current["status"] == "saving" or current["revision"] == revision:
+                            uncertain = uncertain or bool(current.get("warehouse_candidate_id"))
+                            drafts.update_status(identity, "pending" if uncertain else "attention", error=str(exc))
+                    with state.lock:
+                        state.error = "部分商品草稿需要处理，请查看草稿详情"
+                    logging.warning("千牛商品未确认保存：%s，%s", identity, exc)
+                    if isinstance(exc, (DownloadCancelled, QianniuSessionError)) or uncertain:
+                        break
 
     def delete_cloud_file(arguments, config):
         identity = arguments["id"]
@@ -1884,8 +1943,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
         try:
             logging.info("开始任务，上传方式=%s", config.upload_provider)
             if action == "/api/drafts/publish":
-                save_product_drafts([entry["id"] for entry in arguments["entries"]], config,
-                                    {entry["id"]: entry["revision"] for entry in arguments["entries"]})
+                save_product_drafts({entry["id"]: entry["revision"] for entry in arguments["entries"]}, config)
                 return
             if action == "/api/qianniu/login":
                 def detected_shop(progress):

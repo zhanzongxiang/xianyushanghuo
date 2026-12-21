@@ -25,7 +25,7 @@ _BACKEND_PACKAGES = frozenset({
     'pil', 'playwright', 'psycopg', 'psycopg_binary', 'psycopg_binary.libs',
     'pymysql', 'qrcode', 'setuptools', 'sqlalchemy', 'tdjson', 'tdjson.libs', 'tzdata',
 })
-_BACKEND_DISTRIBUTIONS = _BACKEND_PACKAGES | {'pillow'}
+_BACKEND_DISTRIBUTIONS = _BACKEND_PACKAGES | {'pillow', 'pluggy'}
 _STATE_DIRECTORIES = frozenset({
     'sample_data', 'data', 'node_modules', '.local-browsers', 'logs',
     'telegram_browser_profile', 'quark_browser_profile', 'qianniu_browser_profile',

@@ -166,7 +166,8 @@ def write_profile_metadata(profile: BrowserProfile) -> None:
 
 
 def launch_browser_context(playwright, base_dir: Path, browser_path: str, *, headless: bool,
-                           accept_downloads: bool = True, downloads_path: Path | None = None):
+                           accept_downloads: bool = True, downloads_path: Path | None = None,
+                           block_service_workers: bool = False):
     profile = resolve_browser_profile(base_dir, browser_path)
     lease = ProfileLease(profile.directory)
     try:
@@ -182,6 +183,8 @@ def launch_browser_context(playwright, base_dir: Path, browser_path: str, *, hea
         if downloads_path is not None:
             downloads_path.mkdir(parents=True, exist_ok=True)
             options["downloads_path"] = str(downloads_path.resolve())
+        if block_service_workers:
+            options["service_workers"] = "block"
         logging.info("浏览器 EXE=%s; 文件版本=%s; headless=%s",
                      profile.executable, version_text(profile.version), headless)
         logging.info("实际浏览器登录目录: %s; %s", profile.directory, profile.status)

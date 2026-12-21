@@ -45,11 +45,13 @@
     view: "download", data: null, tasks: new Map(), rows: new Map(), selected: new Set(), active: null,
     images: new Map(), brokenImages: new Set(), filters: {}, errors: new Map(), config: null,
     configLoaded: false, apiConfigured: false, apiIdConfigured: false, proxyProtected: false, quarkConfigured: false, dataTokenConfigured: false, dataPasswordConfigured: false,
-    configDirty: false, formRevision: 0, pending: false, logs: null, workbenchOK: false,
+    dirtyFields: new Set(), get configDirty() { return this.dirtyFields.size > 0; },
+    formRevision: 0, pending: false, logs: null, workbenchOK: false,
     lastSync: null, scroll: {}, browserRefreshPending: false, returnFocus: null, quarkLoginSavedAt: "",
     quarkLoginStarting: false, quarkLoginError: "",
     catalog: null, catalogRows: new Map(), catalogSelection: new Set(), scanRequested: false,
     catalogMode: "grid", resourceId: null, resourceReturnFocus: null, channelViews: new Map(),
+    catalogGroups: new Map(), catalogModels: new Map(), resourceSelection: new Set(), resourceVersionRows: new Map(),
     restoredScope: "", restoreCatalogScroll: null, sidebarTopics: new Map(),
     previewReturnFocus: null, previewZoom: 1, previewMessageId: null, previewPhotoId: null, previewRequested: new Set(), previewErrors: new Map(),
     channels: null, joinedChannels: null, joinedScanRequested: false, channelManagerOpen: false,
@@ -126,6 +128,12 @@
     $("resource-series")?.insertAdjacentHTML("beforebegin",
       '<p id="resource-model-group" class="resource-model-group" hidden></p>');
   }
+  if (!$("channel-group-mode")) $("channel-sort").insertAdjacentHTML("afterend",
+    '<select id="channel-group-mode" aria-label="资源分组"><option value="model">按模型合并</option><option value="file">逐个文件</option></select>');
+  if (!$("resource-versions-section")) $("resource-badges").insertAdjacentHTML("afterend",
+    '<section id="resource-versions-section" class="resource-detail-section" hidden><h4>版本与下载文件</h4><p class="model-download-note">选择需要的版本；分卷需全部下载。下方状态以每个原文件为准。</p><div id="resource-versions"></div><p id="resource-version-summary" role="status"></p></section>');
+  if (!$("resource-action-error")) document.querySelector(".resource-detail-actions").insertAdjacentHTML("beforebegin",
+    '<p id="resource-action-error" class="error-note" role="alert" hidden></p>');
   if (!$("channel-catalog-pane")) $("channel-selected-count").after($("channel-scan-status"));
   $("channel-download-selected").innerHTML = `${icon("arrow-down-to-line")}仅下载`;
   $("channel-download-upload-selected").innerHTML = `${icon("cloud-upload")}下载并上传`;
@@ -206,11 +214,12 @@
     : task.cloud_delete_status === "failed" ? "重试删除云端文件" : "删除云端文件";
   const canRetry = (task) => !task.remote_device && retryable.has(task.download_status);
   const selectedUploadTasks = () => [...state.selected].map((id) => state.tasks.get(id)).filter((task) => task && canUpload(task));
-  const isBusy = () => state.pending || !state.workbenchOK || Boolean(state.data?.running) || Boolean(state.data?.telegram_login?.active);
+  const isBusy = () => state.pending || state.scanRequested || state.joinedScanRequested || !state.workbenchOK
+    || Boolean(state.data?.running) || Boolean(state.data?.telegram_login?.active);
   const channelDirectoryBusy = () => state.pending || !state.workbenchOK
     || Boolean(state.data?.running && ["telegram-channels-scan", "channel-topics-scan"].includes(state.data.action));
   const taskBelongsToPage = () => state.data?.running
-    && (state.view === "history" || pageActions[state.view]?.includes(state.data.action));
+    && (state.view === "history" || pageActions[state.channelManagerOpen ? "channels" : state.view]?.includes(state.data.action));
   const savedChannels = () => state.channels?.channels || [];
   const selectedChannel = () => savedChannels().find((row) => row.key === state.channels.active
     && row.key === channelName(state.config?.source_channel_url));
@@ -282,6 +291,10 @@
   function setError(key, message, retry = "") {
     if (!message) state.errors.delete(key);
     else state.errors.set(key, { message: redact(message), retry });
+    if (key === "action") {
+      text("resource-action-error", redact(message));
+      $("resource-action-error").hidden = !message;
+    }
     html($("errors"), [...state.errors.entries()].map(([id, error]) => `<div class="alert" role="alert">${icon("circle-alert")}<span>${escape(error.message)}</span>${error.retry ? `<button type="button" data-retry="${escape(error.retry)}">重试</button>` : id === "action" ? '<button type="button" data-dismiss-error="action" aria-label="关闭操作错误提示">关闭</button>' : ""}</div>`).join(""));
   }
 
@@ -829,31 +842,63 @@
   function modelGroupLabel(message) {
     if (!message?.model_group) return "";
     const total = Number(message.model_group_total || 1);
-    return `${message.model_group_name || "模型组"} · ${total} 个版本`;
+    return `${message.model_group_name || "模型组"} · ${total} 个版本 · ${message.model_group_file_total || 1} 个文件`;
+  }
+
+  function modelMembers(message) {
+    return state.catalogModels.get(message?.model_group_key) || (message ? [message] : []);
+  }
+
+  function modelVersions(members) {
+    const versions = new Map();
+    for (const item of members) {
+      const key = item.model_variant_key || item.series_key || String(item.message_id);
+      if (!versions.has(key)) versions.set(key, []);
+      versions.get(key).push(item);
+    }
+    return [...versions.values()].map((files) => files.sort((a, b) =>
+      (a.model_part_index ?? a.series_index ?? 0) - (b.model_part_index ?? b.series_index ?? 0) || a.message_id - b.message_id));
+  }
+
+  function catalogDisplayGroups(rows) {
+    const groups = new Map();
+    for (const message of rows) {
+      const merged = $("channel-group-mode").value === "model" && message.model_group;
+      const key = merged ? `model:${message.model_group_key}` : message.message_id;
+      if (!groups.has(key)) groups.set(key, { key, message, members: merged ? modelMembers(message) : [message], matches: [] });
+      groups.get(key).matches.push(message);
+    }
+    return [...groups.values()];
+  }
+
+  function modelCover(members) {
+    return members.find((item) => item.cover_url || item.full_cover_url) || members[0];
+  }
+
+  function downloadGroupKey(message) {
+    if (message.model_variant_key && message.model_part_index != null) {
+      return JSON.stringify([message.model_group_key, message.model_variant_key]);
+    }
+    if (!message.model_variant_key && message.series && message.series_key && message.series_index != null) {
+      return `series:${message.series_key}`;
+    }
+    return message.message_id;
   }
 
   function relatedDownloadableMessages(message) {
-    if (!message) return [];
-    const rows = [];
-    const seen = new Set();
-    const add = (item) => {
-      if (!item || seen.has(item.message_id) || !locallyDownloadableMessage(item)) return;
-      seen.add(item.message_id);
-      rows.push(item);
-    };
-    const catalog = state.catalog?.messages || [];
-    if (message.model_group && message.model_group_key) {
-      for (const item of catalog) {
-        if (item.model_group && item.model_group_key === message.model_group_key) add(item);
-      }
+    const key = downloadGroupKey(message);
+    return (state.catalog?.messages || []).filter((item) => downloadGroupKey(item) === key && locallyDownloadableMessage(item));
+  }
+
+  function selectChannelMessages(matches, checked) {
+    // Expand known volumes at selection time so the count, size and submitted IDs agree.
+    const keys = new Set(matches.filter(downloadableMessage).map(downloadGroupKey));
+    for (const item of state.catalog?.messages || []) {
+      if (!keys.has(downloadGroupKey(item))) continue;
+      if (!checked) state.catalogSelection.delete(item.message_id);
+      else if (downloadableMessage(item)) state.catalogSelection.add(item.message_id);
     }
-    if (message.series && message.series_key) {
-      for (const item of catalog) {
-        if (item.series && item.series_key === message.series_key) add(item);
-      }
-    }
-    add(message);
-    return rows;
+    renderCatalog();
   }
 
   function renderChannelLoading() {
@@ -906,21 +951,67 @@
     return active;
   }
 
+  function renderModelCard(row, group, canSelect, loading) {
+    const badge = (label, tone, symbol) => `<span class="badge ${tone}">${icon(symbol)}${escape(label)}</span>`;
+    const { message, members, matches } = group;
+    const versions = modelVersions(members);
+    const chosen = matches.filter(downloadableMessage);
+    const checkbox = row.querySelector(".channel-checkbox");
+    checkbox.setAttribute("aria-label", `选择 ${message.model_group_name} 中匹配的未下载文件`);
+    checkbox.checked = chosen.length > 0 && chosen.every((item) => state.catalogSelection.has(item.message_id));
+    checkbox.indeterminate = !checkbox.checked && chosen.some((item) => state.catalogSelection.has(item.message_id));
+    checkbox.disabled = !canSelect || !chosen.length;
+    row.classList.toggle("selected", checkbox.checked || checkbox.indeterminate);
+    row.classList.toggle("focused", members.some((item) => item.message_id === state.resourceId));
+    const picture = modelCover(members);
+    const cover = row.querySelector(".channel-message-cover");
+    cover.disabled = false;
+    cover.dataset.channelAction = "inspect";
+    cover.title = "查看版本与下载文件";
+    cover.setAttribute("aria-label", `${message.model_group_name}：查看版本与下载文件`);
+    imageSlot(cover, { url: picture.cover_url || picture.full_cover_url || "", name: message.model_group_name,
+      pending: loading && members.some((item) => item.cover_status === "pending"), eager: true });
+    const transfers = members.map(catalogTransfer);
+    const downloaded = transfers.filter((item) => item.downloaded).length;
+    const uploaded = transfers.filter((item) => item.uploaded).length;
+    const active = members.filter((item) => ["queued", "downloading", "validating"].includes(catalogTask(item)?.download_status)).length;
+    const badges = [downloaded ? badge(`已下载 ${downloaded}/${members.length}`, "", "check") : "",
+      uploaded ? badge(`已转存 ${uploaded}/${members.length}`, "", "cloud-check") : "",
+      active ? badge(`队列中 ${active}`, "amber", "download") : ""].join("") || badge("未下载", "gray", "arrow-down-to-line");
+    const body = row.querySelector(".channel-message-body");
+    if (row.dataset.cardKind !== "model") {
+      body.innerHTML = `<div class="channel-message-copy">
+        <div class="channel-message-head"><h2><button type="button" data-channel-action="inspect"></button></h2></div>
+        <div class="channel-message-meta"><b class="resource-file-format"></b><span class="model-file-count"></span><span class="model-total-size"></span></div>
+        <span class="resource-variant"></span><span class="resource-variant model-filter-note" hidden></span></div>
+        <div class="channel-message-operation"><div class="channel-message-badges"></div><button type="button" class="model-open-button" data-channel-action="inspect">查看下载${icon("chevron-right")}</button></div>`;
+      row.dataset.cardKind = "model"; icons(body);
+    }
+    const title = body.querySelector("h2 button");
+    title.textContent = title.title = message.model_group_name;
+    body.querySelector(".resource-file-format").textContent = `${versions.length} 个版本`;
+    body.querySelector(".model-file-count").textContent = `${members.length} 个文件`;
+    body.querySelector(".model-total-size").textContent = `${bytes(members.reduce((sum, item) => sum + (item.size || 0), 0))}${members.some((item) => !item.size) ? "+" : ""}`;
+    body.querySelector(".resource-variant").textContent = [...new Set(members.map((item) => item.model_variant || "标准版"))].join(" / ") + (members.some((item) => item.model_part_index != null) ? " · 含分卷" : "");
+    body.querySelector(".model-filter-note").hidden = matches.length === members.length;
+    body.querySelector(".model-filter-note").textContent = `当前筛选匹配 ${matches.length} 个文件`;
+    html(body.querySelector(".channel-message-badges"), badges);
+  }
+
   function renderCatalog() {
     if (state.view !== "messages") return;
     $("channel-messages-section").dataset.mode = state.catalogMode;
     $("channel-grid-mode").setAttribute("aria-pressed", String(state.catalogMode === "grid"));
     $("channel-list-mode").setAttribute("aria-pressed", String(state.catalogMode === "list"));
     const rows = visibleChannelMessages();
+    const groups = catalogDisplayGroups(rows);
+    state.catalogGroups = new Map(groups.map((group) => [String(group.key), group]));
     const canAct = canLoadChannelMedia();
     const canScan = !isBusy() && canReadChannel();
     const canSelect = state.workbenchOK && canReadChannel() && !state.pending;
     const loading = renderChannelLoading();
     const selected = (state.catalog?.messages || []).filter((message) => state.catalogSelection.has(message.message_id) && downloadableMessage(message));
-    for (const id of state.catalogSelection) {
-      const message = state.catalog?.messages.find((item) => item.message_id === id);
-      if (!message || !downloadableMessage(message)) state.catalogSelection.delete(id);
-    }
+    state.catalogSelection = new Set(selected.map((message) => message.message_id));
     const selectable = rows.filter(downloadableMessage);
     $("channel-select-all").checked = selectable.length > 0 && selectable.every((message) => state.catalogSelection.has(message.message_id));
     $("channel-select-all").indeterminate = !$("channel-select-all").checked && selectable.some((message) => state.catalogSelection.has(message.message_id));
@@ -934,7 +1025,7 @@
       downloaded: transfers.filter((item) => item.downloaded).length, transferred: transfers.filter((item) => item.uploaded).length };
     html($("channel-status-tabs"), Object.entries({ all: "全部资源", new: "未下载", downloaded: "已下载", transferred: "已转存" }).map(([key, label]) =>
       `<button type="button" data-catalog-filter="${key}" aria-pressed="${$("channel-transfer-filter").value === key}">${label}<span>${counts[key]}</span></button>`).join(""));
-    text("channel-visible-count", `${rows.length} 个资源`);
+    text("channel-visible-count", $("channel-group-mode").value === "model" ? `${groups.length} 个模型 · ${rows.length} 个文件` : `${rows.length} 个文件`);
     text("channel-sort-label", ({ latest: "按发布时间排列", size: "按文件大小排列", name: "按名称排列" })[$("channel-sort").value]);
     const selectedGroups = new Set(selected.map((message) =>
       message.model_group && message.model_group_key ? `model:${message.model_group_key}`
@@ -962,21 +1053,27 @@
       text("channel-empty-detail", state.catalog?.messages.length ? "试试其他文件名、消息 ID 或处理状态。" : "");
     }
     const list = $("channel-message-list");
-    const visible = new Set(rows.map((message) => message.message_id));
+    const visible = new Set(groups.map((group) => group.key));
     for (const [id, row] of state.catalogRows) {
       if (!visible.has(id)) { row.remove(); state.catalogRows.delete(id); }
     }
-    rows.forEach((message, index) => {
+    groups.forEach((group, index) => {
+      const { message, members, key } = group;
       const id = message.message_id;
-      let row = state.catalogRows.get(id);
+      const merged = members.length > 1;
+      let row = state.catalogRows.get(key);
       if (!row) {
         row = document.createElement("article");
         row.className = "channel-message";
         row.dataset.messageId = id;
         row.innerHTML = '<input type="checkbox" class="channel-checkbox"><button type="button" class="channel-message-cover" data-channel-action="preview"></button><div class="channel-message-body"></div>';
-        state.catalogRows.set(id, row);
+        state.catalogRows.set(key, row);
       }
+      row.dataset.messageId = id;
+      row.dataset.catalogKey = key;
       if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+      if (merged) { renderModelCard(row, group, canSelect, loading); return; }
+      delete row.dataset.cardKind;
       const checkbox = row.querySelector(".channel-checkbox");
       checkbox.setAttribute("aria-label", `选择 ${message.filename}`);
       checkbox.checked = state.catalogSelection.has(id);
@@ -984,6 +1081,7 @@
       row.classList.toggle("selected", state.catalogSelection.has(id));
       row.classList.toggle("focused", state.resourceId === id);
       const cover = row.querySelector(".channel-message-cover");
+      cover.dataset.channelAction = "preview";
       const pending = loading && message.cover_status === "pending" && !message.cover_url;
       const recoverable = ["failed", "cancelled"].includes(message.cover_status);
       cover.disabled = !message.cover_url && !(recoverable && canAct);
@@ -1024,16 +1122,24 @@
   function openResourceInspector(message, trigger) {
     state.resourceId = message.message_id;
     state.resourceReturnFocus = trigger;
+    state.resourceSelection.clear();
+    const versions = modelVersions(modelMembers(message));
+    if (versions.length === 1) for (const item of versions[0].filter(locallyDownloadableMessage)) state.resourceSelection.add(item.message_id);
     renderCatalog();
     $("resource-close").focus({ preventScroll: true });
   }
 
   function closeResourceInspector(focus = true) {
+    const messageId = state.resourceId;
     state.resourceId = null;
     $("resource-inspector").hidden = true;
     $("channel-messages-section").classList.remove("with-resource");
     for (const row of state.catalogRows.values()) row.classList.remove("focused");
-    if (focus && state.resourceReturnFocus?.isConnected) state.resourceReturnFocus.focus({ preventScroll: true });
+    if (focus) {
+      const fallback = [...state.catalogRows.values()].find((row) => state.catalogGroups.get(row.dataset.catalogKey)?.members.some((item) => item.message_id === messageId));
+      const trigger = state.resourceReturnFocus?.isConnected ? state.resourceReturnFocus : fallback?.querySelector("[data-channel-action='inspect']") || $("channel-search");
+      trigger?.focus({ preventScroll: true });
+    }
     state.resourceReturnFocus = null;
   }
 
@@ -1043,19 +1149,23 @@
     $("resource-inspector").hidden = false;
     $("channel-messages-section").classList.add("with-resource");
     const transfer = catalogTransfer(message);
-    const full = safeURL(message.full_cover_url);
-    imageSlot($("resource-picture"), { url: full && !state.brokenImages.has(full) ? full : message.cover_url,
+    const members = modelMembers(message);
+    const grouped = members.length > 1;
+    const versionPicker = grouped || members.some((item) => item.model_part_index != null);
+    const picture = grouped ? modelCover([message, ...members.filter((item) => item !== message)]) : message;
+    const full = safeURL(picture.full_cover_url);
+    imageSlot($("resource-picture"), { url: full && !state.brokenImages.has(full) ? full : picture.cover_url,
       name: message.filename, pending: message.cover_status === "pending" }, true);
-    const canPreview = Boolean(message.cover_url || message.full_cover_url) || canLoadChannelMedia()
-      && ["failed", "cancelled"].includes(message.cover_status);
+    const canPreview = Boolean(picture.cover_url || picture.full_cover_url) || canLoadChannelMedia()
+      && ["failed", "cancelled"].includes(picture.cover_status);
     $("resource-picture").disabled = $("resource-zoom").disabled = !canPreview;
-    text("resource-picture-status", message.full_cover_url ? "已缓存大图" : message.cover_url ? "预览图片" : message.cover_status === "pending" ? "图片加载中" : message.cover_error || "暂无配图");
-    text("resource-title", resourceName(message));
+    text("resource-picture-status", picture.full_cover_url ? "已缓存大图" : picture.cover_url ? "预览图片" : picture.cover_status === "pending" ? "图片加载中" : picture.cover_error || "暂无配图");
+    text("resource-title", grouped ? message.model_group_name : resourceName(message));
+    renderModelVersions(members);
     html($("resource-badges"), catalogBadges(message));
     text("resource-filename", message.filename);
     text("resource-size", bytes(message.size));
     text("resource-format", /\.zip$/i.test(message.filename) ? "ZIP 压缩包" : "RAR 压缩包");
-    $("resource-series").hidden = !message.series;
     const groupText = modelGroupLabel(message);
     $("resource-model-group").hidden = !groupText;
     text("resource-model-group", groupText);
@@ -1078,8 +1188,63 @@
     $("resource-cloud-link").hidden = !share;
     if (share) $("resource-cloud-link").href = share; else $("resource-cloud-link").removeAttribute("href");
     $("resource-task").hidden = !transfer.task;
-    $("resource-download").disabled = $("resource-download-upload").disabled = !canLoadChannelMedia() || !locallyDownloadableMessage(message);
-    $("resource-download").querySelector("span").textContent = (transfer.downloaded || transfer.uploaded) && locallyDownloadableMessage(message) ? "下载到本机" : "仅下载";
+    const ready = versionPicker ? members.some((item) => state.resourceSelection.has(item.message_id) && locallyDownloadableMessage(item)) : locallyDownloadableMessage(message);
+    $("resource-download").disabled = $("resource-download-upload").disabled = !canLoadChannelMedia() || !ready;
+    $("resource-download").querySelector("span").textContent = versionPicker ? "下载所选文件" : (transfer.downloaded || transfer.uploaded) && locallyDownloadableMessage(message) ? "下载到本机" : "仅下载";
+  }
+
+  function renderModelVersions(members) {
+    const show = members.length > 1 || members.some((item) => item.model_part_index != null);
+    $("resource-versions-section").hidden = !show;
+    if (!show) return;
+    const versions = modelVersions(members);
+    const visible = new Set(versions.map((files) => files[0].message_id));
+    for (const [key, row] of state.resourceVersionRows) if (!visible.has(key)) { row.remove(); state.resourceVersionRows.delete(key); }
+    const canAct = canLoadChannelMedia();
+    for (const id of state.resourceSelection) if (!members.some((item) => item.message_id === id && locallyDownloadableMessage(item))) state.resourceSelection.delete(id);
+    versions.forEach((files, index) => {
+      const first = files[0];
+      const id = first.message_id;
+      let row = state.resourceVersionRows.get(id);
+      if (!row) {
+        row = document.createElement("section"); row.className = "model-version"; row.dataset.versionId = id;
+        row.innerHTML = `<div class="model-version-head"><label><input type="checkbox" class="resource-version-check"><strong></strong></label><button type="button" data-model-action="version-download">${icon("download")}<span>下载此版本</span></button></div><p class="model-version-note"></p><div class="model-version-files"></div>`;
+        state.resourceVersionRows.set(id, row); icons(row);
+      }
+      if ($("resource-versions").children[index] !== row) $("resource-versions").insertBefore(row, $("resource-versions").children[index] || null);
+      row.querySelector("strong").textContent = `${first.model_variant || "标准版"} · ${/\.zip$/i.test(first.filename) ? "ZIP" : "RAR"}`;
+      const available = files.filter(locallyDownloadableMessage);
+      const check = row.querySelector("input");
+      check.checked = available.length > 0 && available.every((item) => state.resourceSelection.has(item.message_id));
+      check.indeterminate = !check.checked && available.some((item) => state.resourceSelection.has(item.message_id));
+      check.disabled = !available.length || state.pending;
+      row.querySelector("[data-model-action]").disabled = !canAct || !available.length;
+      const parts = files.filter((item) => item.model_part_index != null);
+      const indices = new Set(parts.map((item) => item.model_part_index));
+      const max = Math.max(0, ...indices);
+      const gaps = parts.length && (!indices.has(1) || indices.size < max);
+      const note = row.querySelector(".model-version-note");
+      note.textContent = `${files.length} 个文件 · ${bytes(files.reduce((sum, item) => sum + (item.size || 0), 0))}${files.some((item) => !item.size) ? "+" : ""}${parts.length ? gaps ? " · 当前缓存分卷不齐，请读取更早消息核对" : " · 分卷需全部下载；总卷数请核对原消息" : ""}`;
+      const container = row.querySelector(".model-version-files");
+      const fileIds = new Set(files.map((item) => String(item.message_id)));
+      for (const child of [...container.children]) if (!fileIds.has(child.dataset.messageId)) child.remove();
+      files.forEach((file, order) => {
+        let entry = container.querySelector(`[data-message-id="${file.message_id}"]`);
+        if (!entry) {
+          entry = document.createElement("div"); entry.className = "model-file"; entry.dataset.messageId = file.message_id;
+          entry.innerHTML = `<div class="model-file-copy"><button type="button" data-model-action="inspect-file"></button><small></small><div class="channel-message-badges"></div></div><button type="button" class="icon-button" data-model-action="file-download" title="仅下载这个文件" aria-label="仅下载这个文件">${icon("arrow-down-to-line")}</button>`;
+          icons(entry);
+        }
+        if (container.children[order] !== entry) container.insertBefore(entry, container.children[order] || null);
+        entry.querySelector("[data-model-action='inspect-file']").textContent = file.filename;
+        entry.querySelector("small").textContent = `${bytes(file.size)} · #${file.message_id}${file.model_part_index != null ? ` · 分卷 ${file.model_part_index}` : ""}`;
+        html(entry.querySelector(".channel-message-badges"), catalogBadges(file));
+        entry.querySelector("[data-model-action='file-download']").disabled = !canAct || !locallyDownloadableMessage(file);
+        entry.classList.toggle("active", state.resourceId === file.message_id);
+      });
+    });
+    const selected = members.filter((item) => state.resourceSelection.has(item.message_id) && locallyDownloadableMessage(item));
+    text("resource-version-summary", selected.length ? `已选 ${selected.length} 个文件 · ${bytes(selected.reduce((sum, item) => sum + (item.size || 0), 0))}` : "请选择版本，或点击“下载此版本”");
   }
 
   function renderSidebarSources() {
@@ -1630,12 +1795,8 @@
   }
 
   function setView(view, push = true) {
-    if (view === "channels") {
-      state.channelManagerOpen = true;
-      view = "messages";
-    } else if (view !== "messages") {
-      state.channelManagerOpen = false;
-    }
+    state.channelManagerOpen = view === "channels";
+    if (state.channelManagerOpen) view = "messages";
     if (!views[view]) view = "download";
     state.scroll[state.view] = window.scrollY;
     state.view = view;
@@ -1655,7 +1816,7 @@
     $("task-workspace").hidden = !taskViews.has(view);
     $("logs-section").hidden = view !== "history";
     $("settings-section").hidden = view !== "settings";
-    $("channels-section").hidden = !(view === "messages" && state.channelManagerOpen);
+    $("channels-section").hidden = !state.channelManagerOpen;
     $("product-drafts-section").hidden = view !== "drafts";
     $("task-search").value = state.filters[view].query;
     $("channel-filter").value = state.filters[view].chat;
@@ -1753,6 +1914,13 @@
           state.catalogRows.clear();
         }
         state.catalog = data;
+        state.catalogModels.clear();
+        for (const message of data.messages) {
+          const key = message.model_group_key;
+          if (!key) continue;
+          if (!state.catalogModels.has(key)) state.catalogModels.set(key, []);
+          state.catalogModels.get(key).push(message);
+        }
         restoreChannelView(data.channel);
         setError("catalog", "");
       } catch (error) { setError("catalog", error.message, "catalog"); }
@@ -2113,7 +2281,7 @@
           $("data_server_db_password").value = state.dataPasswordConfigured ? savedHashMask : "";
           $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "同步密码，已保存并隐藏" : "同步密码");
           $("telegram_api_hash").setAttribute("aria-label", state.apiConfigured ? "Telegram API Hash，已保存并隐藏" : "Telegram API Hash");
-          state.configDirty = false;
+          state.dirtyFields.clear();
           text("config-dirty", "");
         }
         text("config-download-dir", config.download_dir || "未提供");
@@ -2380,6 +2548,7 @@
     state.previewErrors.clear();
     state.previewRequested.clear();
     state.catalog = null;
+    state.catalogModels.clear();
     for (const row of state.catalogRows.values()) row.remove();
     state.catalogRows.clear();
     $("channel-search").value = "";
@@ -2645,25 +2814,21 @@
   });
   $("channel-message-list").addEventListener("change", (event) => {
     if (!event.target.matches(".channel-checkbox")) return;
-    const id = Number(event.target.closest("[data-message-id]").dataset.messageId);
-    const message = state.catalog?.messages.find((item) => item.message_id === id);
-    for (const item of relatedDownloadableMessages(message)) {
-      if (event.target.checked) state.catalogSelection.add(item.message_id);
-      else state.catalogSelection.delete(item.message_id);
-    }
-    renderCatalog();
+    const group = state.catalogGroups.get(event.target.closest("[data-catalog-key]")?.dataset.catalogKey);
+    if (group) selectChannelMessages(group.matches, event.target.checked);
   });
   $("channel-select-all").addEventListener("change", () => {
-    for (const message of visibleChannelMessages().filter(downloadableMessage)) {
-      if ($("channel-select-all").checked) state.catalogSelection.add(message.message_id);
-      else state.catalogSelection.delete(message.message_id);
-    }
-    renderCatalog();
+    selectChannelMessages(visibleChannelMessages(), $("channel-select-all").checked);
   });
   $("channel-search").addEventListener("input", renderCatalog);
   $("channel-transfer-filter").addEventListener("change", renderCatalog);
   $("channel-format").addEventListener("change", renderCatalog);
   $("channel-sort").addEventListener("change", renderCatalog);
+  $("channel-group-mode").addEventListener("change", () => {
+    try { localStorage.setItem("catalog-group-mode", $("channel-group-mode").value); } catch { /* Storage may be disabled. */ }
+    renderCatalog();
+  });
+  try { $("channel-group-mode").value = localStorage.getItem("catalog-group-mode") === "file" ? "file" : "model"; } catch { /* Use model grouping. */ }
   $("channel-status-tabs").addEventListener("click", (event) => {
     const button = event.target.closest("[data-catalog-filter]");
     if (!button) return;
@@ -2700,7 +2865,33 @@
   $("resource-close").addEventListener("click", () => closeResourceInspector());
   for (const id of ["resource-picture", "resource-zoom"]) $(id).addEventListener("click", (event) => {
     const message = state.catalog?.messages.find((row) => row.message_id === state.resourceId);
-    if (message) openChannelPreview(message, event.currentTarget);
+    if (message) openChannelPreview(modelCover([message, ...modelMembers(message)]), event.currentTarget);
+  });
+  $("resource-versions").addEventListener("change", (event) => {
+    if (!event.target.matches(".resource-version-check")) return;
+    const message = state.catalog?.messages.find((item) => item.message_id === state.resourceId);
+    const id = Number(event.target.closest("[data-version-id]").dataset.versionId);
+    const files = modelVersions(modelMembers(message)).find((items) => items[0].message_id === id) || [];
+    for (const item of files.filter(locallyDownloadableMessage)) {
+      if (event.target.checked) state.resourceSelection.add(item.message_id);
+      else state.resourceSelection.delete(item.message_id);
+    }
+    renderResourceInspector();
+  });
+  $("resource-versions").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-model-action]");
+    if (!button) return;
+    const action = button.dataset.modelAction;
+    const fileId = Number(button.closest("[data-message-id]")?.dataset.messageId);
+    const file = state.catalog?.messages.find((item) => item.message_id === fileId);
+    if (action === "inspect-file" && file) { state.resourceId = fileId; renderCatalog(); }
+    if (action === "file-download" && file && locallyDownloadableMessage(file)) void downloadChannelMessages([fileId]);
+    if (action === "version-download") {
+      const message = state.catalog?.messages.find((item) => item.message_id === state.resourceId);
+      const versionId = Number(button.closest("[data-version-id]").dataset.versionId);
+      const files = modelVersions(modelMembers(message)).find((items) => items[0].message_id === versionId) || [];
+      void downloadChannelMessages(files.filter(locallyDownloadableMessage).map((item) => item.message_id));
+    }
   });
   $("resource-copy-id").addEventListener("click", () => { if (state.resourceId) void copy(String(state.resourceId), "消息 ID"); });
   $("resource-task").addEventListener("click", () => {
@@ -2710,15 +2901,18 @@
   });
   for (const [id, upload] of [["resource-download", false], ["resource-download-upload", true]]) $(id).addEventListener("click", () => {
     const message = state.catalog?.messages.find((row) => row.message_id === state.resourceId);
-    if (!message || !locallyDownloadableMessage(message)) return;
-    const ids = relatedDownloadableMessages(message).map((row) => row.message_id);
+    if (!message) return;
+    const members = modelMembers(message);
+    const versionPicker = members.length > 1 || members.some((item) => item.model_part_index != null);
+    const files = versionPicker ? members.filter((item) => state.resourceSelection.has(item.message_id) && locallyDownloadableMessage(item)) : relatedDownloadableMessages(message);
+    const ids = files.map((row) => row.message_id);
     void downloadChannelMessages(ids, upload);
   });
   document.addEventListener("keydown", (event) => {
     if ($("resource-inspector").hidden || $("channel-preview-dialog").open) return;
     if (event.key === "Escape") { event.preventDefault(); closeResourceInspector(); }
     if (event.key === "Tab" && matchMedia("(max-width: 1100px)").matches && $("resource-inspector").contains(document.activeElement)) {
-      const controls = [...$("resource-inspector").querySelectorAll("button:not(:disabled), a[href]")].filter((el) => el.getClientRects().length);
+      const controls = [...$("resource-inspector").querySelectorAll("button:not(:disabled), input:not(:disabled), a[href]")].filter((el) => el.getClientRects().length);
       const first = controls[0], last = controls.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -2726,9 +2920,7 @@
   });
   function downloadSelectedChannelMessages(autoUpload) {
     const selected = (state.catalog?.messages || []).filter((message) => state.catalogSelection.has(message.message_id) && downloadableMessage(message));
-    const members = selected.flatMap(relatedDownloadableMessages);
-    const ids = [...new Map([...selected, ...members].map((message) => [message.message_id, message])).values()].map((message) => message.message_id);
-    void downloadChannelMessages(ids, autoUpload);
+    void downloadChannelMessages(selected.map((message) => message.message_id), autoUpload);
   }
   $("channel-download-selected").addEventListener("click", () => downloadSelectedChannelMessages(false));
   $("channel-download-upload-selected").addEventListener("click", () => downloadSelectedChannelMessages(true));
@@ -2858,7 +3050,7 @@
     if ($("logs").scrollTop + $("logs").clientHeight < $("logs").scrollHeight - 20) $("follow-logs").checked = false;
   });
   $("config-form").addEventListener("input", (event) => {
-    state.configDirty = true; state.formRevision++; text("config-dirty", "未保存更改");
+    state.dirtyFields.add(event.target.id); state.formRevision++; text("config-dirty", "未保存更改");
     if (event.target.id.startsWith("data_server_")) {
       $("data-db-check-result").hidden = true;
       text("data-db-check-result", "");
@@ -2960,12 +3152,21 @@
     })();
   });
   $("data_server_enabled").addEventListener("change", markRequired);
-  async function refreshCloudConfig() {
+  async function refreshCloudConfig({ connected }) {
     if (!await loadConfig({ preserveForm: true })) throw new Error("云端设置已保存，但读取失败，请刷新后重试");
-    for (const id of ["data_server_backend", "data_server_url", "data_server_workspace"]) $(id).value = state.config[id];
     $("data_server_enabled").checked = state.config.data_server_enabled;
-    $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
-    $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "同步密码，已保存并隐藏" : "同步密码");
+    state.dirtyFields.delete("data_server_enabled");
+    // Disconnect saves only the switch. Keep any draft URL, password and other settings.
+    if (connected) {
+      for (const id of ["data_server_backend", "data_server_url", "data_server_workspace"]) {
+        $(id).value = state.config[id];
+        state.dirtyFields.delete(id);
+      }
+      $("data_server_token").value = state.dataTokenConfigured ? savedHashMask : "";
+      $("data_server_token").setAttribute("aria-label", state.dataTokenConfigured ? "同步密码，已保存并隐藏" : "同步密码");
+      state.dirtyFields.delete("data_server_token");
+    }
+    text("config-dirty", state.configDirty ? "未保存更改" : "");
     markRequired();
   }
   $("data-cloud-connect").addEventListener("click", () => {
@@ -2979,7 +3180,7 @@
       text("data-db-check-result", "正在验证同步密码…");
       try {
         const result = await post("/api/data-connect", payload);
-        await refreshCloudConfig();
+        await refreshCloudConfig({ connected: true });
         text("data-db-check-result", result.message); notice(result.message);
       } catch (error) {
         text("data-db-check-result", error.message);
@@ -2991,7 +3192,7 @@
     if (isBusy() || !state.configLoaded) return;
     void mutation(async () => {
       await post("/api/config", { data_server_enabled: false });
-      await refreshCloudConfig();
+      await refreshCloudConfig({ connected: false });
       $("data-db-check-result").hidden = false;
       text("data-db-check-result", "已关闭云端同步，继续在本机使用");
       notice("已关闭云端同步，继续在本机使用");
@@ -3101,7 +3302,6 @@
     state.channelManagerOpen = Boolean(open);
     const sec = $("channels-section");
     if (sec) sec.hidden = !(state.view === "messages" && state.channelManagerOpen);
-    document.body.classList.toggle("channel-manager-open", state.view === "messages" && state.channelManagerOpen);
     renderHeader();
     if (state.channelManagerOpen) renderChannels();
   }

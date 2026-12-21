@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 
 import pytest
 import time
+from contextlib import nullcontext
 
 from xianyu_pipeline.config import PipelineConfig
 from xianyu_pipeline.product_drafts import DraftConflict, ProductDraftStore
-from xianyu_pipeline.qianniu_browser import QianniuSavePending
+from xianyu_pipeline.qianniu_browser import QianniuSavePending, draft_save_succeeded
+from xianyu_pipeline.qianniu_warehouse import warehouse_edit_url
 from xianyu_pipeline import web_ui
 from test_workbench_actions import app
 from test_server_sync import desktop, service, settled
@@ -24,6 +27,21 @@ TEMPLATE = {
 }
 
 
+@pytest.mark.parametrize("text", [
+    "商品草稿保存成功", "草稿已成功保存！", "保存为草稿成功", "已成功保存到草稿箱。",
+])
+def test_draft_receipt_accepts_explicit_save_confirmation(text):
+    assert draft_save_succeeded(text)
+
+
+@pytest.mark.parametrize("text", [
+    "草稿未保存成功", "草稿保存不成功", "草稿保存失败，图片上传成功", "图片上传成功，正在保存草稿",
+    "草稿保存成功？", "草稿保存成功后请检查商品信息", "保存成功", "草稿保存成功\n商品校验失败",
+])
+def test_draft_receipt_rejects_negated_unrelated_or_ambiguous_success(text):
+    assert not draft_save_succeeded(text)
+
+
 def imported(app, **values):
     assert app.post("/api/drafts/template", TEMPLATE)[0] == 200
     identity = app.task(**{"upload_status": "completed", "upload_provider": "quark_api",
@@ -34,7 +52,131 @@ def imported(app, **values):
     app.store.update(identity, image_paths=[str(image)])
     status, result = app.post("/api/drafts/create", {"ids": [identity]})
     assert status == 200, result
-    return identity, app.get("/api/drafts")[1]["drafts"][0]
+    return identity, next(r for r in app.get("/api/drafts")[1]["drafts"] if r["task_id"] == identity)
+
+
+WAREHOUSE = {
+    "qianniu_save_target": "warehouse", "qianniu_form_selectors": {},
+    "qianniu_publish_url": "https://item.upload.taobao.com/sell/v2/publish.htm?copyItem=true&itemId=123456",
+}
+
+
+def warehouse_batch(app):
+    rows = [imported(app, name=name)[1] for name in ("one.zip", "two.zip")]
+    assert app.post("/api/drafts/template", WAREHOUSE)[0] == 200
+    return {"entries": [{"id": row["id"], "revision": row["revision"]} for row in rows]}
+
+
+def test_preflight_reports_each_row_and_blocks_stale_target_without_starting_a_worker(app):
+    payload = warehouse_batch(app)
+    entry = payload["entries"][1]
+    status, saved = app.post("/api/drafts/save", {**entry, "values": {"title": "中" * 30 + "A"}})
+    assert status == 200
+    entry["revision"] = saved["revision"]
+    status, report = app.post("/api/drafts/preflight", payload)
+    assert status == 200 and not report["items"][0]["error"]
+    assert "61/60" in report["items"][1]["error"]
+    assert app.post("/api/drafts/publish", payload)[0] == 400
+    payload["entries"].pop()
+    payload["destination"] = report["destination"]
+    assert app.post("/api/drafts/template", {"qianniu_publish_url": WAREHOUSE["qianniu_publish_url"] + "0"})[0] == 200
+    assert app.post("/api/drafts/publish", payload)[0] == 400
+    assert not app.workers
+
+
+def test_batch_reuses_one_browser_with_fresh_pages_and_distinct_receipts(app, monkeypatch):
+    from xianyu_pipeline import qianniu_browser
+    payload = warehouse_batch(app)
+    events = []
+
+    class Page:
+        def goto(self, url, **kwargs):
+            self.url = url
+            events.append("goto")
+
+        def close(self):
+            events.append("close-page")
+
+    class Context:
+        def new_page(self):
+            events.append("new-page")
+            return Page()
+
+        def close(self):
+            events.append("close-browser")
+
+    def launch(*args, **kwargs):
+        events.append("launch")
+        return Context()
+
+    def submit(self, page, row, images):
+        assert page.url == WAREHOUSE["qianniu_publish_url"]
+        item_id = {"one": "987654", "two": "987655"}[row["title"]]
+        self.on_submission(item_id)
+        return {"remote_url": warehouse_edit_url(item_id), "confirmed_by": "warehouse_receipt"}
+
+    monkeypatch.setattr(qianniu_browser, "launch_browser_context", launch)
+    monkeypatch.setattr(qianniu_browser.QianniuDraftAdapter, "fill_and_save", submit)
+    assert app.post("/api/drafts/publish", payload)[0] == 200
+    app.run()
+    assert events == ["launch", "new-page", "goto", "close-page", "new-page", "goto", "close-page", "close-browser"]
+    saved = ProductDraftStore(app.store.config.output_dir).snapshot()["drafts"]
+    assert {row["warehouse_item_id"] for row in saved} == {"987654", "987655"}
+    assert all(row["status"] == "saved" and not row["warehouse_candidate_id"] for row in saved)
+
+
+@pytest.mark.parametrize("outcome", ["found", "absent"])
+def test_pending_stops_batch_and_requires_explicit_reconciliation_at_original_target(app, monkeypatch, outcome):
+    payload = warehouse_batch(app)
+    calls = []
+
+    def interrupted(self, row, images):
+        calls.append(row["id"])
+        self.on_submission("654321")
+        raise QianniuSavePending("fixture lost response")
+
+    monkeypatch.setattr(web_ui.QianniuDraftAdapter, "save", interrupted)
+    assert app.post("/api/drafts/publish", payload)[0] == 200
+    app.run()
+    first, second = payload["entries"]
+    assert calls == [first["id"]]
+    store = ProductDraftStore(app.store.config.output_dir)
+    assert store.get(second["id"])["status"] == "ready"
+    row = store.get(first["id"])
+    assert row["status"] == "pending" and row["warehouse_candidate_id"] == "654321" and not row["remote_url"]
+    assert app.post("/api/drafts/template", {**TEMPLATE, "qianniu_save_target": "draft"})[0] == 200
+    entry = {"id": row["id"], "revision": row["revision"]}
+    assert app.post("/api/drafts/publish", {"entries": [entry]})[0] == 400
+    assert app.post("/api/drafts/reopen", {**entry, "confirmed_absent": False})[0] == 400
+    assert app.post("/api/drafts/reopen", {**first, "confirmed_absent": True})[0] == 409
+    for wrong in ("123456", "654322", "abc"):
+        assert app.post("/api/drafts/confirm", {**entry, "item_id": wrong, "confirm": True})[0] in {400, 409}
+    if outcome == "found":
+        assert app.post("/api/drafts/confirm", {**entry, "item_id": "654321", "confirm": True})[0] == 200
+        row = ProductDraftStore(app.store.config.output_dir).get(first["id"])
+        assert row["status"] == "saved" and row["remote_url"] == warehouse_edit_url("654321")
+        assert row["confirmed_by"] == "manual" and row["save_target"] == "warehouse"
+    else:
+        assert app.post("/api/drafts/reopen", {**entry, "confirmed_absent": True})[0] == 200
+        row = ProductDraftStore(app.store.config.output_dir).get(first["id"])
+        assert row["status"] == "ready" and row["manual_retry"] and not row["warehouse_candidate_id"]
+        assert app.post("/api/drafts/save", {"id": row["id"], "revision": row["revision"],
+                                            "values": {"price": "8.88"}})[0] == 200
+    assert not app.workers
+
+
+def test_interrupted_warehouse_request_persists_before_send_and_rejects_duplicate_ids(app):
+    first, second = warehouse_batch(app)["entries"]
+    store = ProductDraftStore(app.store.config.output_dir)
+    for entry in (first, second):
+        store.update_status(entry["id"], "saving", save_target="warehouse", template_item_id="123456")
+    store.record_submission(first["id"], "654321")
+    with pytest.raises(DraftConflict):
+        store.record_submission(second["id"], "654321")
+    persisted = json.loads(store.path.read_text(encoding="utf-8"))
+    assert next(row for row in persisted if row["id"] == first["id"])["warehouse_candidate_id"] == "654321"
+    recovered = ProductDraftStore(app.store.config.output_dir).get(first["id"])
+    assert recovered["status"] == "pending" and recovered["warehouse_candidate_id"] == "654321"
 
 
 def test_create_edit_restart_and_immutable_image_cache(app):
@@ -144,9 +286,9 @@ def test_publish_records_actual_adapter_result_and_prevents_repeated_save(app, m
     identity, row = imported(app)
     calls = []
 
-    class Adapter:
+    class Adapter(nullcontext):
         def __init__(self, *args):
-            pass
+            super().__init__(self)
 
         def save(self, data, images):
             calls.append((data, images))

@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
 from .channel_catalog import MESSAGE_CACHE_LIMIT
+from .channel_storage import write_channel_json
 from .data_protocol import DIGEST, FIELDS, MAX_ASSET, PROTOCOL_VERSION, encoded, validate_record
 from .data_server import image_mime
 from .models import utc_now
@@ -126,14 +127,11 @@ class SyncJournal:
         with self.connect() as db:
             existing = {(row["kind"], row["key"]): row for row in db.execute(
                 "SELECT * FROM entries WHERE target=?", (self.target,))}
-            # A partial read must never turn missing rows into deletions. Explicit
-            # remove() operations still arrive as complete captures.
-            values = dict(records)
-            if complete:
-                for identity, row in existing.items():
-                    if identity[0] in {"channels", "topics"} and identity not in values and row["local_value"] != "null":
-                        values[identity] = None
-            for (kind, key), value in values.items():
+            # Even a valid, repaired directory can lack manual channels or topics.
+            # Only persisted removal markers authorize a deletion.
+            for (kind, key), value in records.items():
+                if value is None and not complete:
+                    continue
                 text = encoded(value)
                 row = existing.get((kind, key))
                 if row is None:
@@ -244,6 +242,7 @@ class ServerSync:
         self.assets = {}
         self.database = None
         self.last_collect_complete = True
+        self.last_directory_complete = True
         self.failure_count = 0
         self.auth_blocked = False
         self.configure(config)
@@ -412,6 +411,8 @@ class ServerSync:
             self.last_collect_complete = False
         channel_rows, removed, complete = self.channels.sync_snapshot()
         self.last_collect_complete = self.last_collect_complete and complete
+        # Missing media must not block an explicit removal from a valid directory.
+        self.last_directory_complete = self.last_collect_complete
         for row in channel_rows:
             value = {key: row[key] for key in FIELDS["channels"] if key in row}
             digest = self._image(self.config.output_dir / ".channel-avatars" / f"{row.get('id', 0)}.jpg",
@@ -424,7 +425,7 @@ class ServerSync:
             records["channels", row["key"]] = value
             for topic in row.get("topics", []):
                 records["topics", topic["key"]] = {field: topic[field] for field in FIELDS["topics"] if field in topic}
-        if self.last_collect_complete:
+        if self.last_directory_complete:
             for key in removed:
                 kind = "topics" if "~" in key else "channels"
                 records[kind, key] = None
@@ -563,28 +564,24 @@ class ServerSync:
                     # Keep this incoming row pending until the local cache is
                     # repaired by a successful full channel scan.
                     continue
-                if kind == "channels":
-                    records = [item for item in self.channels.data["channels"] if item["key"] != key]
-                    if value:
-                        records.append(value)
-                    self.channels._flush({"channels": records})
-                elif kind == "topics":
-                    records = [item for item in self.channels.data.get("topics", []) if item["key"] != key]
-                    if value:
-                        records.append(value)
-                    self.channels._flush({**self.channels.data, "topics": records})
+                if kind in {"channels", "topics"}:
+                    with self.channels.edit():
+                        records = [item for item in self.channels.data[kind] if item["key"] != key]
+                        if value:
+                            records.append(value)
+                        self.channels._flush({**self.channels.data, kind: records})
                 elif kind in {"messages", "cursors"}:
                     chat = key.rsplit(":", 1)[0] if kind == "messages" else key
-                    current = self.catalog._current(chat)
-                    if kind == "messages":
-                        messages = {item["message_id"]: item for item in current["messages"]}
-                        previous = messages.get(value["message_id"], {})
-                        messages[value["message_id"]] = {**previous, **value}
-                        current["messages"] = sorted(messages.values(), key=lambda item: item["message_id"], reverse=True)[:MESSAGE_CACHE_LIMIT]
-                    else:
-                        current.update(value)
-                    path = self.catalog._path(chat)
-                    self.catalog._write_catalog(path, current)
+                    with self.catalog.edit():
+                        current = self.catalog._current(chat)
+                        if kind == "messages":
+                            messages = {item["message_id"]: item for item in current["messages"]}
+                            previous = messages.get(value["message_id"], {})
+                            messages[value["message_id"]] = {**previous, **value}
+                            current["messages"] = sorted(messages.values(), key=lambda item: item["message_id"], reverse=True)[:MESSAGE_CACHE_LIMIT]
+                        else:
+                            current.update(value)
+                        write_channel_json(self.catalog._path(chat), current)
                 elif kind == "tasks":
                     # Foreign task records are view-only and never enter local execution state.
                     if value["device_id"] != self.journal.device_id or value["id"] not in self.transfers.tasks:
@@ -626,7 +623,7 @@ class ServerSync:
             self.status.update(stage="syncing", error="")
             try:
                 records = self.collect()
-                self.journal.capture(records, complete=self.last_collect_complete)
+                self.journal.capture(records, complete=self.last_directory_complete)
                 operations = self.journal.operations()
                 config = self.config
                 with self.client() as client:
@@ -660,7 +657,7 @@ class ServerSync:
                     # Preserve the base version of edits made while HTTP was in flight.
                     with self.control_lock:
                         records = self.collect()
-                        self.journal.capture(records, complete=self.last_collect_complete)
+                        self.journal.capture(records, complete=self.last_directory_complete)
                         self.journal.accept(data)
                         idle = not self.is_busy()
                     if idle:
@@ -668,7 +665,7 @@ class ServerSync:
                                   for row in self.journal.incoming()]
                         with self.control_lock:
                             records = self.collect()
-                            self.journal.capture(records, complete=self.last_collect_complete)
+                            self.journal.capture(records, complete=self.last_directory_complete)
                             ready = {(row["kind"], row["key"]) for row in self.journal.incoming()}
                             if not self.is_busy():
                                 self.apply([(row, value) for row, value in staged if (row["kind"], row["key"]) in ready])

@@ -74,8 +74,8 @@ async function prepare() {
 
 async function showUpdates() {
   if (updateWindow && !updateWindow.isDestroyed()) { updateWindow.show(); updateWindow.focus(); return; }
-  updateWindow = new BrowserWindow({ width: 480, height: 350, minWidth: 420, minHeight: 320, parent: window,
-    title: '应用更新', autoHideMenuBar: true, resizable: true,
+  updateWindow = new BrowserWindow({ width: 520, height: 520, minWidth: 420, minHeight: 320, parent: window,
+    title: '闲鱼素材工作台 · 版本与更新', autoHideMenuBar: true, resizable: true,
     webPreferences: { preload: path.join(__dirname, 'update-preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, webSecurity: true },
   });

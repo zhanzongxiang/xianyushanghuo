@@ -31,7 +31,8 @@ import zlib
 
 REPO = Path(__file__).resolve().parents[1]
 ARTIFACTS = REPO / "tests" / "artifacts"
-DEFAULT_BROWSER = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+DEFAULT_BROWSER = Path(os.environ.get("BROWSER_TEST_PATH") or
+                       r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 WORKER_TIMEOUT = 78
 API_ID = 12345
 API_HASH = "a" * 32
@@ -44,6 +45,17 @@ FILES = {"arch": "01-architectural-forms.zip", "vase": "02-ceramic-vases.zip",
 def require(condition, message: str) -> None:
     if not condition:
         raise AssertionError(message)
+
+
+def check_viewport(page, label: str) -> None:
+    overflow = page.evaluate("""() => {
+      if (document.documentElement.scrollWidth <= innerWidth) return null;
+      return [...document.querySelectorAll('body *')]
+        .filter(el => el.getBoundingClientRect().right > innerWidth)
+        .slice(0, 12).map(el => [el.tagName, el.id, el.className.toString(),
+                                 Math.round(el.getBoundingClientRect().right)]);
+    }""")
+    require(overflow is None, f"Overflow: {label}: {overflow}")
 
 
 class Budget:
@@ -407,7 +419,7 @@ def exercise_browser(args, root, config_path, original, tasks, api, budget):
                 for view in ("download", "upload", "library", "history", "channels", "settings"):
                     budget.seconds()
                     open_view(view)
-                    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"Overflow: {view}/{name}")
+                    check_viewport(page, f"{view}/{name}")
                     page.evaluate("Array.from(document.images).forEach(img => { img.loading = 'eager'; })")
                     page.wait_for_function("Array.from(document.images).filter(img => img.getClientRects().length).every(img => img.complete && img.naturalWidth > 0)")
                     page.screenshot(path=str(ARTIFACTS / f"workbench-{view}-{name}.png"), full_page=True)
@@ -435,7 +447,10 @@ def exercise_browser(args, root, config_path, original, tasks, api, budget):
             page.locator("#upload_provider").select_option("quark_api")
             require(page.locator("#quark-api-fields").is_visible(), "Quark API settings did not appear")
             require(not page.locator("#quark-cli-fields").is_visible(), "Unselected CLI settings remained visible")
-            require(not page.locator("#browser-path-field").is_visible(), "API mode requires a browser")
+            require(page.locator("#browser-path-field").is_visible() and page.locator("#quark-api-login").is_visible(),
+                    "Optional QR login controls missing in API mode")
+            require(not page.locator("#browser_executable_path").evaluate("field => field.required"),
+                    "API mode with a supplied Cookie must not require a browser")
             require(page.locator("#quark-api-check").is_visible(), "Quark API check action missing")
             page.locator("#quark_cookie").fill("__uid=offline-fixture; __pus=offline-fake-cookie")
             page.locator("#quark_api_parent_fid").fill("fixture-folder")
@@ -549,7 +564,7 @@ def run_checks(args, root: Path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--browser", type=Path, default=Path(os.environ.get("BROWSER_TEST_PATH") or DEFAULT_BROWSER),
+    parser.add_argument("--browser", type=Path, default=DEFAULT_BROWSER,
                         help="Chrome/Chromium executable; defaults to BROWSER_TEST_PATH or Program Files Google Chrome")
     parser.add_argument("--executable", type=Path, help="Test a portable EXE instead of launching source with sys.executable")
     parser.add_argument("--keep-temp", action="store_true", help="Keep disposable fixtures and server logs for diagnosis")

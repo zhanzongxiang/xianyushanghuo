@@ -79,7 +79,7 @@ class ProductDraftStore:
             self.rows = {row["id"]: row for row in data}
             for row in self.rows.values():
                 if row["status"] == "saving":
-                    row.update(status="pending", error="上次千牛保存中断，请核对千牛中的草稿，避免重复创建",
+                    row.update(status="pending", error="上次千牛保存中断，请核对目标店铺的保存结果，避免重复创建",
                                updated_at=utc_now(), revision=row["revision"] + 1)
             self.flush()
 
@@ -201,14 +201,53 @@ class ProductDraftStore:
             return copy.deepcopy(row)
 
     def update_status(self, identity: str, status: str, **values):
-        if status not in DRAFT_STATUSES or set(values) - {"error", "remote_url", "saved_at", "confirmed_by"}:
+        if status not in DRAFT_STATUSES or set(values) - {
+            "error", "remote_url", "saved_at", "confirmed_by", "save_target", "warehouse_candidate_id",
+            "template_item_id", "manual_retry",
+        }:
             raise ValueError("草稿状态无效")
         with self.lock:
             row = self.get(identity)
             row.update(values, status=status, revision=row["revision"] + 1, updated_at=utc_now())
+            previous = self.rows[identity]
             self.rows[identity] = row
-            self.flush()
+            try:
+                self.flush()
+            except Exception:
+                self.rows[identity] = previous
+                raise
             return copy.deepcopy(row)
+
+    def check_item(self, identity, item_id):
+        with self.lock:
+            row = self.get(identity)
+            if row.get("template_item_id") == item_id:
+                raise ValueError("不能把复制模板的原商品当成新商品")
+            if row.get("warehouse_candidate_id") and row["warehouse_candidate_id"] != item_id:
+                raise ValueError("商品 ID 与本次提交记录不一致，请重新核对")
+            for other in [*self.rows.values(), *self.remote_drafts]:
+                if other["id"] == identity or other["status"] not in {"saving", "saved", "pending"}:
+                    continue
+                if other.get("warehouse_candidate_id") == item_id or self.saved_item_id(other) == item_id:
+                    raise DraftConflict("该淘宝商品 ID 已关联其他商品资料，请核对后再操作")
+
+    def record_submission(self, identity, item_id):
+        with self.lock:
+            row = self.get(identity)
+            if row["status"] != "saving" or row.get("save_target") != "warehouse":
+                raise DraftConflict("仓库保存状态已变化，已停止提交")
+            self.check_item(identity, item_id)
+            self.update_status(identity, "saving", warehouse_candidate_id=item_id)
+
+    @staticmethod
+    def saved_item_id(row):
+        from .qianniu_warehouse import warehouse_item_id
+        if row.get("status") == "saved" and row.get("remote_url"):
+            try:
+                return warehouse_item_id(row["remote_url"])
+            except ValueError:
+                pass
+        return ""
 
     def preview(self, identity: str, index: int):
         row = self.get(identity)
@@ -233,4 +272,8 @@ class ProductDraftStore:
                 row["missing"] = missing_fields(row)
                 result.append(row)
             result.extend(copy.deepcopy(self.remote_drafts))
+            for row in result:
+                row["warehouse_item_id"] = self.saved_item_id(row)
+                if row["warehouse_item_id"] or row.get("confirmed_by") == "warehouse_receipt":
+                    row["save_target"] = "warehouse"
             return {"drafts": sorted(result, key=lambda row: row["updated_at"], reverse=True)}

@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import xianyu_pipeline.channel_catalog as channel_catalog
+import xianyu_pipeline.channel_storage as channel_storage
 from xianyu_pipeline.channel_catalog import ChannelCatalog
 
 
 def test_catalog_write_retries_windows_sharing_conflict(tmp_path, monkeypatch):
     catalog = ChannelCatalog(tmp_path)
-    real_replace = channel_catalog.os.replace
+    real_replace = channel_storage.os.replace
     attempts = {"count": 0}
 
     def replace(source, target):
@@ -21,7 +21,7 @@ def test_catalog_write_retries_windows_sharing_conflict(tmp_path, monkeypatch):
             raise error
         return real_replace(source, target)
 
-    monkeypatch.setattr(channel_catalog.os, "replace", replace)
+    monkeypatch.setattr(channel_storage.os, "replace", replace)
     catalog.merge("example_channel", {"messages": [row(10)], "oldest_scanned_id": 10, "has_more": False})
     assert attempts["count"] == 3
     assert ChannelCatalog(tmp_path).snapshot("example_channel")["messages"][0]["message_id"] == 10
@@ -41,7 +41,7 @@ def test_catalog_writers_use_valid_unique_atomic_files(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(write, range(2)))
     listing = ChannelCatalog(tmp_path).snapshot("example_channel")
-    assert {item["message_id"] for item in listing["messages"]} <= {10, 11}
+    assert {item["message_id"] for item in listing["messages"]} == {10, 11}
     assert json.loads((tmp_path / ".channel-catalog" / "example_channel.json").read_text(encoding="utf-8"))
 
 

@@ -1,5 +1,9 @@
 # 闲鱼素材工作台桌面版
 
+在 Windows 上按模型浏览 Telegram 频道里的不同版本和分卷，下载并校验压缩包，整理中文名称，上传夸克网盘生成分享链接。可选的云端同步让多台电脑共享业务记录和预览图。
+
+在“商品草稿”中套用模板、选择主图并检查商品资料，每批最多推送 20 件到淘宝仓库。商品入仓后保持未上架，核对商品 ID 后由你在千牛手动上架。也可选择保存千牛草稿或导出资料。桌面版内的简介见“设置 → 版本与更新”。
+
 ## v68 安装版：同步安全与更新忙碌状态修复
 
 当前构建目标为 v68（0.68.0），安装文件 `XianYuMaterialDesktop-Setup-0.68.0.exe`。
@@ -10,7 +14,7 @@ HTTP/2 隧道按帧与窗口转发原始字节，接收窗口随消费释放，�
 
 浏览器 Ghelper 与本地代理仍按 Telegram 实测握手延迟自动选路，每15秒检查，新连接和重连使用最新结果，已有连接继续传输，失败自动尝试另一渠道。FlClash 内部节点仍由其自动测速策略组管理。自动更新现在会等待任务、频道请求、TDLib、夸克登录、千牛店铺识别和云同步空闲。
 
-运行 `build_desktop.ps1` 生成 v68 后台及安装包，输出 `outputs/XianYuMaterialDesktop_v68_installer/`；构建拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。后续版本继续沿用同一安装入口，客户不需要重新选择历史版本。
+双击根目录 `build_desktop.cmd` 或运行 `build_desktop.ps1`，从当前源码生成 v68 后台和安装包。每轮输出到新的 `outputs/desktop-build-<标识>/XianYuMaterialDesktop_v68_installer/`，拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。后续版本继续沿用同一安装入口，客户不需要重新选择历史版本。
 升级保留原本机配置、账号及业务数据目录，继续采用任务空闲且无未保存表单时安装的规则。实际验证范围见 [本次发布说明](../docs/release-v0.68.0.md)。
 
 ## v63 安装版：固定密码共享业务数据
@@ -96,7 +100,19 @@ Electron 45.5.0、@electron/packager 20.3.1、playwright-core 1.58.2 已固定�
 node check-desktop.cjs --executable ../outputs/XianYuMaterialDesktop_v60/XianYuMaterialDesktop.exe
 ```
 
-构建：在项目根目录执行：
+v60 修复 Telegram 二维码受本机时钟偏差影响反复过期的问题，沿用 v59 业务功能。
+历史打包入口 `node package.cjs` 使用 `XianYuMaterialPipeline_v60_electron_backend`，
+默认输出 `outputs/XianYuMaterialDesktop_v60` 及同名 ZIP，第二个参数可指定输出父目录。
+
+如果旧版一直显示“正在获取二维码”，请先在 Windows“设置 → 时间和语言 → 日期和时间”
+开启自动设置时间并点击“立即同步”，然后重新打开登录框。v60 使用 Telegram 校正后的时间
+计算二维码有效期，并用单调计时器倒计时。一直停在连接阶段时仍需检查 Telegram 代理是否可用。
+
+v60 便携版没有托盘、自动更新或安装卸载入口。v61 安装版新增更新和卸载；下载业务沿用原实现。
+
+## 当前源码构建
+
+在项目根目录双击 `build_desktop.cmd`，或执行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1
@@ -104,16 +120,20 @@ powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1
 powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1 -ElectronMirror https://npmmirror.com/mirrors/electron/
 ```
 
-脚本默认先构建 XianYuMaterialPipeline_v60_electron_backend；已有该后台包时可增加
--BackendDir .\outputs\XianYuMaterialPipeline_v60_electron_backend。
+脚本默认每次从当前已保存的源码（含未提交修改）重新构建 Python 后台和桌面壳，
+先检查 Python/Node 版本及关键依赖，再执行 npm ci、安全规则测试、后台自检/构建、
+实际桌面 EXE 离线验收和分发白名单/空配置/ZIP CRC 检查。不会拉取远程代码。
+
+每轮自动创建新的 outputs/desktop-build-日期时间-随机标识/，内含后台目录/ZIP、
+`XianYuMaterialDesktop_v68_installer/` 安装包及更新文件；结束时显示安装器和解包 EXE 路径。
+可用 -OutputRoot 指定一个尚不存在的目录；相对路径以项目根目录为基准。
+旧包和使用过的配置不移动、不覆盖，失败时保留本轮中间产物便于排查。
+
+高级用法：-BackendDir 可明确选择已有 `XianYuMaterialPipeline_v68_sync_safety_backend`，
+此时跳过 Python 重建，所选后台可能不包含当前代码；日常构建不需要此参数。
 -ElectronCustomDir 可覆盖镜像版本目录格式，默认 {{ version }}；未指定镜像时沿用官方地址
 或现有 ELECTRON_MIRROR / ELECTRON_CUSTOM_DIR 环境变量，脚本结束后恢复环境变量。
-产物位于 outputs/XianYuMaterialDesktop_v60 及同名 ZIP；同名产物存在时拒绝覆盖。
-本次交付另在项目根目录提供 XianYuMaterialDesktop_v60.zip，完整解压后运行 EXE。
-v60 修复 Telegram 二维码受本机时钟偏差影响反复过期的问题，沿用 v59 业务功能。
-
-如果旧版一直显示“正在获取二维码”，请先在 Windows“设置 → 时间和语言 → 日期和时间”
-开启自动设置时间并点击“立即同步”，然后重新打开登录框。v60 使用 Telegram 校正后的时间
-计算二维码有效期，并用单调计时器倒计时。一直停在连接阶段时仍需检查 Telegram 代理是否可用。
-
-v60 便携版没有托盘、自动更新或安装卸载入口。v61 安装版新增更新和卸载；下载业务沿用原实现。
+通过 build_desktop.cmd 调用时也可传入上述参数，结束后停留窗口并保留退出码。
+build_portable.ps1 -OutputRoot 可独立指定后台输出目录；不传时继续使用原 outputs/。
+直接调用 `node build-installer.cjs` 时，可用第二个位置参数指定安装包目录，默认仍为 `outputs/XianYuMaterialDesktop_v68_installer/`。
+同名产物或显式指定的构建目录存在时拒绝覆盖。

@@ -11,7 +11,7 @@ const run = promisify(execFile);
 
 async function main() {
   const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v68_sync_safety_backend'));
-  const output = path.join(ROOT, 'outputs/XianYuMaterialDesktop_v68_installer');
+  const output = path.resolve(process.argv[3] || path.join(ROOT, 'outputs/XianYuMaterialDesktop_v68_installer'));
   const python = path.join(ROOT, '.venv/Scripts/python.exe');
   const executable = path.join(backend, 'XianYuMaterialPipeline_v68_sync_safety_backend.exe');
   if (fs.existsSync(output)) throw new Error('Installer output already exists. Select a new version.');

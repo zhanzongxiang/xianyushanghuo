@@ -44,7 +44,8 @@ class ResourceFixture(harness.Fixture):
     def route(self, route):
         path = route.request.url.split(self.origin, 1)[-1].split("?", 1)[0]
         if path.startswith(("/api/channel-preview/", "/api/channel-full-preview/")):
-            route.fulfill(content_type="image/png", body=(ASSETS / "arch.png").read_bytes())
+            asset = ASSETS / "arch.png"
+            route.fulfill(content_type="image/png", body=asset.read_bytes() if asset.is_file() else harness.avatar_png())
             return
         if route.request.method == "POST":
             data = route.request.post_data_json

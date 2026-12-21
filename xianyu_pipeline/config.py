@@ -41,6 +41,7 @@ class PipelineConfig:
     auto_upload_after_download: bool = False
     qianniu_shop_name: str = ""
     qianniu_publish_url: str = ""
+    # Existing configurations without this field must never switch to creating items.
     qianniu_save_target: str = "draft"
     qianniu_browser_profile: Path = Path("data/qianniu_browser_profile")
     qianniu_auto_create_draft: bool = False

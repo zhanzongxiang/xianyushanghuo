@@ -392,6 +392,13 @@ body[data-view=drafts] .product-drafts-section { flex: 1; display: flex; flex-di
 .draft-import-row span { min-width: 0; overflow-wrap: anywhere; }
 .draft-import-row strong { font-size: 13px; font-weight: 600; display: block; }
 .draft-import-row small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+#draft-preflight-shop, #draft-confirm-context, #draft-receipt { overflow-wrap: anywhere; }
+.draft-review-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 0; border-top: 1px solid var(--line); }
+.draft-review-row > div { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.draft-review-row small { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
+.draft-review-row .draft-row-status { flex-shrink: 0; }
+.draft-review-row small.issue, #draft-title-count.incomplete { color: var(--amber-text); }
+#dt-target-help { margin: -7px 0 14px; line-height: 1.6; }
 .draft-image-dialog { width: min(860px, calc(100vw - 24px)); }
 .draft-image-dialog > img { width: 100%; display: block; height: min(70dvh, 750px); object-fit: contain; background: #090b0f; }
 

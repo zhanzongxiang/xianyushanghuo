@@ -22,7 +22,7 @@ from check_workbench_ui import make_fixtures, isolated_environment, stop_process
 from xianyu_pipeline.config import PipelineConfig
 from xianyu_pipeline.workbench import TransferStore
 from xianyu_pipeline.product_drafts import ProductDraftStore
-from xianyu_pipeline.qianniu_browser import QianniuDraftAdapter, QianniuSavePending
+from xianyu_pipeline.qianniu_browser import QianniuDraftAdapter, QianniuSavePending, QianniuSessionError
 from xianyu_pipeline.qianniu_shop import SHOP_INFO_PATH, ShopDetector, page_login_state, page_shops
 
 
@@ -30,7 +30,8 @@ def check_adapter(browser, config, image):
     """Run the actual fill/save adapter against a fully intercepted publisher page."""
     url = "https://item.publish.taobao.com/offline-draft-fixture"
     selectors = {key: "#" + key for key in ("shop", "title", "price", "stock", "category", "description", "images", "save", "success")}
-    config = replace(config, qianniu_shop_name="离线测试店铺", qianniu_publish_url=url, qianniu_form_selectors=selectors)
+    config = replace(config, qianniu_shop_name="离线测试店铺", qianniu_publish_url=url,
+                     qianniu_form_selectors=selectors, qianniu_save_target="draft")
     html = """<!doctype html><meta charset="utf-8"><div id="shop">离线测试店铺</div>
     <input id="title"><input id="price"><input id="stock"><select id="category"><option>店铺实际类目</option></select>
     <textarea id="description"></textarea><input id="images" type="file" multiple>
@@ -46,6 +47,15 @@ def check_adapter(browser, config, image):
     assert result["confirmed_by"] == "receipt"
     assert page.locator("#title").input_value() == row["title"]
     assert page.locator("#images").evaluate("(el) => el.files.length") == 1
+    for text in ("草稿未保存成功", "草稿保存失败，图片上传成功"):
+        page.goto(url)
+        page.locator("#success").evaluate("(el, text) => el.textContent = text", text)
+        try:
+            adapter.fill_and_save(page, row, [image])
+        except QianniuSavePending as exc:
+            assert "草稿保存未成功" in str(exc)
+        else:
+            raise AssertionError(f"Invalid draft receipt accepted: {text}")
     for text in ("发布", "提交", "放入仓库"):
         page.goto(url)
         page.locator("#save").evaluate("(el, text) => el.textContent=text", text)
@@ -61,7 +71,7 @@ def check_adapter(browser, config, image):
     page.locator("#shop").evaluate("(el) => el.textContent='另一家店铺'")
     try:
         adapter.fill_and_save(page, row, [image])
-    except ValueError:
+    except QianniuSessionError:
         pass
     else:
         raise AssertionError("A different shop was accepted")
@@ -193,6 +203,59 @@ def check_shop_discovery_ui(page, expect, origin, artifact_dir):
         page.unroute(origin + "/api/qianniu/shop/confirm", confirm)
 
 
+def check_warehouse_ui(page, expect, api, origin, artifact_dir):
+    """Use the real local preflight, but intercept all calls that could create a product."""
+    calls = []
+
+    def capture(route):
+        calls.append(route.request.post_data_json)
+        route.fulfill(json={"message": "offline"})
+
+    page.route(origin + "/api/drafts/publish", capture)
+    page.locator("#draft-open-template").click()
+    page.locator("#dt-target").select_option("warehouse")
+    expect(page.locator("#dt-url-label")).to_have_text("淘宝复制商品页链接")
+    page.locator("#dt-url").fill("https://item.upload.taobao.com/sell/v2/publish.htm?copyItem=true&itemId=123456")
+    page.locator("#dt-save").click()
+    expect(page.locator("#draft-publish")).to_contain_text("仓库")
+    page.locator("#draft-title").fill("中" * 30 + "A")
+    expect(page.locator("#draft-title-count")).to_contain_text("61 / 60")
+    expect(page.locator("#draft-publish")).to_be_disabled()
+    page.locator("#draft-select-all").check()
+    page.locator("#draft-publish-selected").click()
+    expect(page.locator("#draft-preflight-summary")).to_contain_text("1 件通过，1 件需处理")
+    expect(page.locator("#draft-preflight-list")).to_contain_text("61/60")
+    assert not calls and not api.json("/api/workbench")["running"]
+    for width, height in ((1440, 960), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        dialog = page.locator("#draft-preflight-dialog")
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        dialog.screenshot(path=str(artifact_dir / f"warehouse-review-{width}.png"))
+    page.locator("#draft-preflight-submit").click()
+    expect(page.locator("#draft-preflight-dialog")).not_to_be_visible()
+    assert len(calls) == 1 and len(calls[0]["entries"]) == 1 and calls[0]["destination"]["target"] == "warehouse"
+    records = api.json("/api/drafts")
+    current = next(r for r in records["drafts"] if r["title"] == "中" * 30 + "A")
+    assert current["id"] != calls[0]["entries"][0]["id"]
+    current.update(status="pending", revision=current["revision"] + 1, save_target="warehouse",
+                   warehouse_candidate_id="654321")
+    page.route(origin + "/api/drafts", lambda route: route.fulfill(json=records))
+    page.route(origin + "/api/drafts/reopen", capture)
+    page.evaluate("window.ProductDrafts.refresh()")
+    expect(page.locator("#draft-confirm")).to_be_visible()
+    page.locator("#draft-confirm").click()
+    expect(page.locator("#draft-confirm-url")).to_have_value("654321")
+    expect(page.locator("#draft-confirm-url")).not_to_be_editable()
+    page.locator("#draft-confirm-checked").check()
+    page.locator("#draft-confirm-result").select_option("absent")
+    expect(page.locator("#draft-confirm-checked")).not_to_be_checked()
+    expect(page.locator("#draft-confirm-url")).to_be_hidden()
+    page.locator("#draft-confirm-checked").check()
+    page.locator("#draft-confirm-submit").click()
+    expect(page.locator("#draft-confirm-dialog")).not_to_be_visible()
+    assert calls[1:] == [{"id": current["id"], "revision": current["revision"], "confirmed_absent": True}]
+
+
 def run(root):
     from playwright.sync_api import sync_playwright, expect
     config_path, settings = make_fixtures(root, DEFAULT_BROWSER)
@@ -302,10 +365,11 @@ def run(root):
                     page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)")
                     page.screenshot(path=str(artifact_dir / (name + ".png")), full_page=True)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), f"Overflow at {name}"
+                check_warehouse_ui(page, expect, api, origin, artifact_dir)
                 assert not errors, errors
                 assert not external, external
                 browser.close()
-            print("PASS: draft editor, templates, import deduplication, preserved edits, real images, export, 3 responsive layouts; shop identity DOM, detection progress/confirmation/failure UI; adapter receipt/wrong-shop/publish-button/interruption guards")
+            print("PASS: draft editor, templates, import deduplication, preserved edits, real images, export, 3 responsive layouts; shop identity DOM, detection progress/confirmation/failure UI; adapter receipt/wrong-shop/publish-button/interruption guards; warehouse preflight, subset submission and recovery")
     finally:
         stop_process(server)
         logging.shutdown()

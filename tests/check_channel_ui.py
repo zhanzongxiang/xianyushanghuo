@@ -14,6 +14,8 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from check_workbench_ui import check_viewport, small_png
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "outputs" / "ui-redesign-v2" / "assets"
@@ -444,7 +446,7 @@ def check_cloud_delete(page, address: str, result_dir: Path, unique: str, label:
     page.wait_for_function("!document.querySelector('[data-task-id=\"delete-fixture\"]')")
     assert removed == [task["id"]]
     assert page.locator("#nav-library").inner_text() == "3"
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    check_viewport(page, f"library-record-removed/{label}")
     removed_screenshot = result_dir / f"library-record-removed-{unique}-{label}.png"
     page.screenshot(path=str(removed_screenshot), full_page=True)
     page.reload()
@@ -488,7 +490,8 @@ def check(executable: Path | None = None) -> None:
         images = {}
         for mid, name, asset, caption, size in examples:
             target = preview / f"{mid}.png"
-            target.write_bytes((ASSETS / asset).read_bytes())
+            source = ASSETS / asset
+            target.write_bytes(source.read_bytes() if source.is_file() else small_png())
             images[mid] = target.read_bytes()
             rows.append({"message_id": mid, "chat": "demo_channel", "filename": name, "size": size,
                          "text": caption, "date": "2026-10-02T08:00:00+00:00",
@@ -541,6 +544,7 @@ def check(executable: Path | None = None) -> None:
                 browser = playwright.chromium.launch(executable_path=str(BROWSER), headless=True)
                 try:
                     result_dir = ROOT / "outputs"
+                    result_dir.mkdir(exist_ok=True)
                     unique = uuid4().hex[:8]
                     for label, width, height in (("wide", 1920, 1080), ("desktop", 1360, 880),
                                                  ("mobile", 390, 844)):

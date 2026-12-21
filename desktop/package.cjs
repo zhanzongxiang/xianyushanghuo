@@ -13,7 +13,8 @@ const NAME = 'XianYuMaterialDesktop_v60';
 async function main() {
   const backend = path.resolve(process.argv[2] || path.join(ROOT, 'outputs/XianYuMaterialPipeline_v60_electron_backend'));
   const exe = 'XianYuMaterialPipeline_v60_electron_backend.exe';
-  const target = path.join(ROOT, 'outputs', NAME);
+  const outputRoot = path.resolve(process.argv[3] || path.join(ROOT, 'outputs'));
+  const target = path.join(outputRoot, NAME);
   if (fs.existsSync(target) || fs.existsSync(target + '.zip')) throw new Error('Desktop output already exists');
   for (const file of [exe, '_internal']) {
     if (!fs.existsSync(path.join(backend, file))) throw new Error('Missing packaged backend: ' + file);
@@ -30,7 +31,7 @@ async function main() {
     }
     fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({
       name: 'xianyu-material-desktop', version: '0.60.0', main: 'main.cjs',
-      description: 'XianYu material workbench', author: 'XianYu Material Pipeline',
+      description: require('./package.json').description, author: 'XianYu Material Pipeline',
     }, null, 2));
     const cleanBackend = path.join(stage, 'backend');
     fs.mkdirSync(cleanBackend);

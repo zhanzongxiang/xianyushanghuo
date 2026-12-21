@@ -21,6 +21,28 @@ DETAIL = "#sell-field-descRepublicOfSell"
 SUBMIT_PATH = "/sell/v2/submit.htm"
 
 
+def warehouse_edit_url(identity):
+    if not isinstance(identity, str) or not re.fullmatch(r"[1-9][0-9]+", identity):
+        raise ValueError("请填写淘宝商品 ID")
+    return f'https://upload.taobao.com/auction/publish/edit.htm?item_num_id={identity}&auto=false'
+
+
+def warehouse_item_id(url):
+    parsed = urlsplit(url)
+    ids = parse_qs(parsed.query, keep_blank_values=True).get("item_num_id", [])
+    if (parsed.scheme != "https" or parsed.netloc != "upload.taobao.com"
+            or parsed.path != "/auction/publish/edit.htm" or len(ids) != 1
+            or not re.fullmatch(r"[1-9][0-9]+", ids[0])):
+        raise ValueError("请核对淘宝仓库商品编辑链接和商品 ID")
+    return ids[0]
+
+
+def validate_warehouse_title(title):
+    length = sum(1 if ord(char) < 128 else 2 for char in title.strip())
+    if length > 60:
+        raise ValueError(f"淘宝标题长度 {length}/60（中文计 2），请缩短标题")
+
+
 def warehouse_receipt(payload, identity):
     if not isinstance(payload, dict):
         return None
@@ -34,23 +56,22 @@ def warehouse_receipt(payload, identity):
     if not isinstance(value, str):
         return None
     parsed = urlsplit(urljoin(f'https://{PUBLISH_HOST}{SUBMIT_PATH}', value))
-    query = parse_qs(parsed.query)
+    query = parse_qs(parsed.query, keep_blank_values=True)
     if (parsed.scheme != 'https' or parsed.netloc != PUBLISH_HOST or parsed.path != '/sell/v2/success.htm'
             or query.get('primaryId') != [identity] or query.get('isEdit') != ['false']):
         return None
-    return {'remote_url': f'https://upload.taobao.com/auction/publish/edit.htm?item_num_id={identity}&auto=false',
+    return {'remote_url': warehouse_edit_url(identity),
             'confirmed_by': 'warehouse_receipt'}
 
 
 def warehouse_submission(post_data, source_url, row):
     """Check the actual browser payload before it can leave this process."""
-    validate_publish_url(source_url)
+    source = validate_publish_url(source_url)
     form = parse_qs(post_data or "", keep_blank_values=True)
-    source = parse_qs(urlsplit(source_url).query).get('itemId')
-    if form.get('copyItem') != ['true'] or form.get('itemId') != source:
+    if form.get('copyItem') != ['true'] or form.get('itemId') != [source]:
         raise ValueError("提交请求不是复制新商品，已拦截")
     new_ids = form.get('copyItemNewId', [])
-    if len(new_ids) != 1 or not re.fullmatch(r'[1-9][0-9]+', new_ids[0]) or new_ids == source:
+    if len(new_ids) != 1 or not re.fullmatch(r'[1-9][0-9]+', new_ids[0]) or new_ids[0] == source:
         raise ValueError("无法确认新商品 ID，已拦截")
     if len(form.get('jsonBody', [])) != 1:
         raise ValueError("商品提交数据格式变化，已拦截")
@@ -63,39 +84,48 @@ def warehouse_submission(post_data, source_url, row):
             or str(body.get('quantity')) != str(row['stock'])):
         raise ValueError("提交请求中的标题、价格或库存与资料不一致，已拦截")
     images = body.get('mainImagesGroup', {}).get('images', [])
-    if len(images) != len(row['image_indices']):
+    if not isinstance(images, list) or len(images) != len(row['image_indices']) or not all(images):
         raise ValueError("提交请求中的主图数量不一致，已拦截")
     return new_ids[0]
 
 
 def validate_publish_url(url):
     value = urlsplit(url)
-    query = parse_qs(value.query)
+    query = parse_qs(value.query, keep_blank_values=True)
     if (value.scheme != "https" or value.netloc != PUBLISH_HOST or value.path != PUBLISH_PATH
             or query.get("copyItem") != ["true"] or len(query.get("itemId", [])) != 1
             or not re.fullmatch(r"[1-9][0-9]+", query["itemId"][0])):
         raise ValueError("仓库适配需要淘宝 v2 复制商品链接（copyItem=true 和 itemId），不能使用编辑原商品链接")
+    return query["itemId"][0]
 
 
 def square_images(images, directory):
     from PIL import Image, ImageOps
     result = []
-    for index, source in enumerate(images):
+    occurrences = {}
+    for source in images:
         with Image.open(source) as original:
             rgba = ImageOps.exif_transpose(original).convert("RGBA")
             rgba.thumbnail((1440, 1440))
             square = Image.new("RGB", (1440, 1440), "white")
             square.paste(rgba, ((1440-rgba.width)//2, (1440-rgba.height)//2), rgba)
             digest = hashlib.sha256(Path(source).read_bytes()).hexdigest()[:16]
-            target = Path(directory) / f"1_material_{index + 1}_{digest}.jpg"
+            occurrences[digest] = occurrences.get(digest, 0) + 1
+            target = Path(directory) / f"1_material_{occurrences[digest]}_{digest}.jpg"
             square.save(target, quality=92)
             result.append(target)
     return result
 
 
 class TaobaoWarehouseAdapter:
-    def __init__(self, config, stop_event):
+    def __init__(self, config, stop_event, on_submission=None):
         self.config, self.stop_event = config, stop_event
+        self.on_submission = on_submission
+
+    def assert_template(self, url):
+        source = validate_publish_url(url)
+        if self.config.qianniu_publish_url and source != validate_publish_url(self.config.qianniu_publish_url):
+            raise ValueError("复制页的模板商品 ID 已变化，已停止提交")
 
     def check_stop(self):
         if self.stop_event.is_set():
@@ -111,10 +141,11 @@ class TaobaoWarehouseAdapter:
         raise ValueError(message)
 
     def assert_shop(self, page, row):
+        from .qianniu_browser import QianniuSessionError
         shop = page.locator('[class*="UserArea_accountWrap__"] [class*="UserArea_shopName__"]:visible')
         shop.wait_for(timeout=30000)
         if shop.count() != 1 or shop.inner_text().strip() != row["shop_name"]:
-            raise ValueError("发布页店铺与商品资料不一致")
+            raise QianniuSessionError("发布页店铺与商品资料不一致，已停止本批推送")
 
     def warehouse_radio(self, page):
         return page.locator('#sell-field-startTime label').filter(
@@ -185,20 +216,36 @@ class TaobaoWarehouseAdapter:
             picker = page.frame_locator(PICKER)
             picker.get_by_role('button', name='本地上传', exact=True).wait_for(timeout=30000)
             page.wait_for_timeout(1000)
-            missing = [path for path in paths if not picker.get_by_text(path.name, exact=True).count()]
+            # Older packages used the image position in the file name. Only reuse
+            # an unambiguous matching card from this shop's current picture picker.
+            names, used, missing = [], set(), []
+            for path in paths:
+                digest = path.stem.rsplit("_", 1)[1]
+                pattern = re.compile(rf"^1_material_[1-5]_{digest}\.jpg$")
+                existing = picker.get_by_text(pattern).all_text_contents()
+                available = [name for name in existing if name not in used]
+                name = path.name if path.name in available else next(iter(available), path.name)
+                if existing.count(name) > 1:
+                    raise ValueError("图片空间存在重名预览，请核对后重试")
+                if not available:
+                    if name in used:
+                        raise ValueError("请选择内容不同的商品图片")
+                    missing.append(path)
+                used.add(name)
+                names.append(name)
             if missing:
                 picker.get_by_role('button', name='本地上传', exact=True).click()
                 picker.locator('input[type=file]').set_input_files([str(path) for path in missing])
                 self.wait(page, lambda: picker.get_by_text(f'{len(missing)} 个文件上传成功', exact=True).is_visible(),
                           "主图上传未全部成功", seconds=180)
                 picker.get_by_role('button', name='完成', exact=True).click()
-            for index, path in enumerate(paths):
+            for index, name in enumerate(names):
                 self.check_stop()
                 if not page.locator(PICKER).count():
                     page.locator(MAIN + ' .image-empty').first.click()
                 picker = page.frame_locator(PICKER)
                 card = picker.locator('[class*=PicList_pic_background__]').filter(
-                    has=picker.get_by_text(path.name, exact=True))
+                    has=picker.get_by_text(name, exact=True))
                 if card.count() > 1:
                     raise ValueError("图片空间存在重名预览，请核对后重试")
                 card.hover(timeout=20000)
@@ -230,15 +277,14 @@ class TaobaoWarehouseAdapter:
             raise ValueError("复制商品仍残留旧详情图")
 
     def prepare(self, page, row, images):
-        validate_publish_url(page.url)
+        self.assert_template(page.url)
         self.assert_shop(page, row)
         category = page.locator('#sell-field-category').inner_text()
         expected = row['category'].strip()
         paths = [text.strip() for text in category.splitlines() if '>>' in text]
         if len(paths) != 1 or expected not in {paths[0], paths[0].split('>>')[-1]}:
             raise ValueError("商品类目与复制页面不一致，请填写页面实际类目：" + category.replace('\n', ' '))
-        if sum(1 if ord(char) < 128 else 2 for char in row['title']) > 60:
-            raise ValueError("淘宝标题最多 60 字符，中文按 2 字符计算，请缩短标题")
+        validate_warehouse_title(row['title'])
         self.warehouse_radio(page).check()
         self.assert_off_shelf(page)
         self.fill(page.locator('#sell-field-title input'), row['title'])
@@ -267,7 +313,7 @@ class TaobaoWarehouseAdapter:
     def submit(self, page, row):
         from .qianniu_browser import QianniuSavePending
         self.check_stop()
-        validate_publish_url(page.url)
+        self.assert_template(page.url)
         self.assert_shop(page, row)
         self.assert_off_shelf(page)
         submitted, blocked, receipts = [], [], []
@@ -278,22 +324,32 @@ class TaobaoWarehouseAdapter:
                 self.check_stop()
                 request = route.request
                 parsed = urlsplit(request.url)
-                if request.method != 'POST' or parsed.netloc != PUBLISH_HOST or parsed.path != SUBMIT_PATH:
-                    raise ValueError("未知商品提交入口，已拦截")
-                if submitted:
+                if request.method in {"GET", "HEAD", "OPTIONS"} and "submit" not in parsed.path.lower():
+                    route.fallback()
+                    return
+                if (request.method != 'POST' or parsed.scheme != 'https'
+                        or parsed.netloc != PUBLISH_HOST or parsed.path != SUBMIT_PATH):
+                    # Do not forward unexpected writes while the submit button is active.
+                    # A different site's analytics event is not a failed product submission.
+                    if parsed.netloc == PUBLISH_HOST or "copyItemNewId" in (request.post_data or ""):
+                        raise ValueError("未知商品提交入口，已拦截")
+                    route.abort()
+                    return
+                if submitted or blocked:
                     raise ValueError("本次保存已发送请求，已拦截重复提交")
                 identity = warehouse_submission(request.post_data, source_url, row)
                 self.assert_off_shelf(page)
+                if self.on_submission:
+                    self.on_submission(identity)
             except Exception as exc:
                 blocked.append(str(exc))
                 route.abort()
                 return
-            submitted.append(identity)
+            submitted.append((identity, request))
             route.continue_()
 
         def completed(request):
-            parsed = urlsplit(request.url)
-            if parsed.netloc != PUBLISH_HOST or parsed.path != SUBMIT_PATH or not submitted:
+            if not submitted or request != submitted[0][1]:
                 return
             try:
                 response = request.response()
@@ -302,7 +358,7 @@ class TaobaoWarehouseAdapter:
             except Exception:
                 logging.info("千牛仓库提交回执暂未解析")
 
-        pattern = '**/sell/**/submit.htm*'
+        pattern = '**/*'
         page.route(pattern, guard)
         page.on('requestfinished', completed)
         try:
@@ -313,15 +369,15 @@ class TaobaoWarehouseAdapter:
                 if blocked:
                     raise ValueError(blocked[0])
                 for payload in receipts:
-                    receipt = warehouse_receipt(payload, submitted[0])
+                    receipt = warehouse_receipt(payload, submitted[0][0])
                     if receipt:
-                        logging.info("千牛已确认新商品保存到仓库，商品 ID=%s", submitted[0])
+                        logging.info("千牛已确认新商品保存到仓库，商品 ID=%s", submitted[0][0])
                         return receipt
                 errors = page.locator('.sell-component-info-wrapper-msg-content.error:visible').all_text_contents()
                 if errors and not submitted:
                     raise ValueError("千牛表单校验未通过：" + "；".join(errors)[:1500])
                 page.wait_for_timeout(300)
-            raise RuntimeError("未取得仓库商品保存成功回执")
+            raise QianniuSavePending("未取得仓库商品保存成功回执，请先核对千牛，避免重复创建")
         except Exception as exc:
             if submitted:
                 raise QianniuSavePending("仓库保存结果待确认，请先核对千牛，避免重复创建：" + str(exc)) from exc

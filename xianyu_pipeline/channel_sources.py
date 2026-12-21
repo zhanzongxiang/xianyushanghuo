@@ -4,15 +4,12 @@ from __future__ import annotations
 import copy
 from contextlib import contextmanager
 import json
-import logging
-import os
 import re
 import threading
-import time
 from pathlib import Path
 from urllib.parse import urlparse
-from uuid import uuid4
 
+from .channel_storage import channel_write_lock, write_channel_json
 from .models import utc_now
 from .workbench import channel_key
 from .telegram_sources import source_scope
@@ -156,44 +153,9 @@ class ChannelDirectory:
             self.storage_error = "频道缓存无法读取，原文件已保留，请重新获取账号频道修复"
 
     @contextmanager
-    def _process_write_lock(self):
-        """Serialize channel directory replacements across application processes."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self.path.parent / ".channels.write.lock"
-        with lock_path.open("a+b") as handle:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                handle.write(b"\0")
-                handle.flush()
-                deadline = time.monotonic() + 15
-                while True:
-                    try:
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.05)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                if os.name == "nt":
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    @contextmanager
     def edit(self, *, repair=False):
         """Lock the entire read/modify/write, including remote merges."""
-        with self.lock:
+        with self.lock, channel_write_lock(self.path.parent / ".channels.write.lock"):
             self._load()
             if self.storage_degraded and not repair:
                 raise RuntimeError(self.storage_error)
@@ -220,21 +182,9 @@ class ChannelDirectory:
         # Absence alone (including after a rescan) never authorizes deletion.
         missing = set(self.data.get("removed", ())).union(removed)
         data["removed"] = sorted(missing - keys - {row["key"] for row in data["topics"]})
-        temporary = self.path.with_name(f".{self.path.name}.{uuid4().hex}.tmp")
-        with self._process_write_lock():
-            try:
-                with temporary.open("w", encoding="utf-8", newline="") as handle:
-                    json.dump(data, handle, ensure_ascii=False, indent=2)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                temporary.replace(self.path)
-                stamp = self.path.stat()
-                self._stamp = (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
-            finally:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    logging.warning("频道列表临时文件清理失败: %s", temporary)
+        write_channel_json(self.path, data)
+        stamp = self.path.stat()
+        self._stamp = (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
         self.data = data
         self.storage_degraded = False
         self.storage_error = ""

@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 
 import pytest
 
 from xianyu_pipeline.channel_sources import ChannelDirectory, normalize_public_channel
+
+
+def test_independent_directory_writers_preserve_all_additions(tmp_path):
+    directories = [ChannelDirectory(tmp_path) for _ in range(12)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda i: directories[i].add(f"source_{i}"), range(len(directories))))
+    saved = ChannelDirectory(tmp_path).list()["channels"]
+    assert {item["key"] for item in saved} == {f"source_{i}" for i in range(len(directories))}
 
 
 def test_normalize_public_channel_accepts_urls_and_usernames():

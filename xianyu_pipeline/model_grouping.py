@@ -1,4 +1,4 @@
-"""Conservative grouping of archive filenames that belong to one model."""
+"""Conservative display-only model, variant and multipart archive grouping."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,67 +6,87 @@ import re
 
 
 _RATIO_RE = re.compile(
-    r"(?<![A-Za-z0-9])(1\s*[-:xX×/]\s*\d{1,3})(?:\s*scale)?(?![A-Za-z0-9])",
-    re.IGNORECASE,
+    r"(?<![A-Za-z0-9])(1\s*[-:xX×/]\s*\d{1,3})(?:\s*scale)?(?![A-Za-z0-9])", re.I,
 )
-_PART_RE = re.compile(r"(?:[._\-\s]+part[._\-\s]*\d+)$", re.IGNORECASE)
-_SUPPORTED_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:pre[\s._-]+supported|supported[\s._-]+pre)(?![A-Za-z0-9])",
-    re.IGNORECASE,
+_PART_RE = re.compile(r"(?:[._\-\s]*part[._\-\s]*(\d+))$", re.I)
+_SUPPORT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:un[\s._-]*supported|no[\s._-]+supports?|"
+    r"pre[\s._-]*supported|supported[\s._-]+pre|supported|pre)(?![A-Za-z0-9])", re.I,
 )
-_TAG_RE = re.compile(r"(?<![A-Za-z0-9])(?:pre|supported)(?![A-Za-z0-9])", re.IGNORECASE)
+_FORMAT_SUFFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(merge(?:d)?)[\s._-]+)?(stl|obj|3mf)[\s)\]]*$", re.I,
+)
 
 
 def _clean_display_name(value: str) -> str:
-    value = re.sub(r"[_\s]+", " ", value)
-    return value.strip(" ._-")
+    return re.sub(r"[_\s]+", " ", value).strip(" ._-")
 
 
-def model_group_info(filename: str) -> tuple[str, str, str, list[str]]:
-    """Return key, display name, variant label, and normalized variant tags.
+def _key(value: str) -> str:
+    return re.sub(r"[^\w]+", " ", value.casefold(), flags=re.UNICODE).strip()
 
-    The grouping intentionally removes only common scale and support markers.
-    It does not perform fuzzy matching, so distinct model names remain separate.
-    """
-    raw_stem = Path(str(filename)).stem.strip()
-    stem = _PART_RE.sub("", raw_stem).strip(" ._-")
+
+def _archive_info(filename: str) -> dict:
+    raw = Path(str(filename)).name
+    # Only remove archive extensions. A bare title ending in .part1 is valid input.
+    stem = re.sub(r"\.(?:rar|zip)$", "", raw, flags=re.I).strip()
+    part = _PART_RE.search(stem)
+    part_index = int(part.group(1)) if part else None
+    stem = _PART_RE.sub("", stem).strip(" ._-")
     tags: list[str] = []
 
     def ratio_replacement(match: re.Match[str]) -> str:
-        ratio = re.sub(r"\s+", "", match.group(1)).replace("-", ":").replace("x", ":").replace("X", ":").replace("×", ":").replace("/", ":")
-        tags.append(ratio)
+        ratio = re.sub(r"\s+", "", match.group(1))
+        tags.append(re.sub(r"[-xX×/]", ":", ratio))
         return " "
 
-    stem = _RATIO_RE.sub(ratio_replacement, stem)
-    if _SUPPORTED_RE.search(stem):
-        tags.append("预支撑")
-        stem = _SUPPORTED_RE.sub(" ", stem)
-    else:
-        support_match = _TAG_RE.search(stem)
-        if support_match:
-            tags.append("预支撑")
-            stem = _TAG_RE.sub(" ", stem)
+    name = _RATIO_RE.sub(ratio_replacement, stem)
+    supports = _SUPPORT_RE.findall(name)
+    if supports:
+        markers = {"无支撑" if re.match(r"^(?:un|no)", marker, re.I) else "预支撑"
+                   for marker in supports}
+        # Conflicting labels stay in the model name rather than guessing.
+        if len(markers) == 1:
+            tags.extend(markers)
+            name = _SUPPORT_RE.sub(" ", name)
+    # Formats describe the download variant only when they end the title. Keep
+    # studio names and words such as "Merge Dragon" inside the actual model name.
+    format_suffix = _FORMAT_SUFFIX_RE.search(name)
+    if format_suffix:
+        tags.append(format_suffix.group(2).upper())
+        if format_suffix.group(1):
+            tags.append("合并版")
+        name = name[:format_suffix.start()].rstrip(" ._-([")
+    display = _clean_display_name(name) or _clean_display_name(stem) or "未命名模型"
+    tags = sorted(set(tags))
+    extension = Path(raw).suffix.lower() if re.search(r"\.(rar|zip)$", raw, re.I) else ""
+    return {"model_group_key": _key(display) or display, "model_group_name": display,
+            "model_variant": " · ".join(tags) if tags else "标准版",
+            "model_variant_tags": tags,
+            "model_variant_key": f"{stem.casefold()}|{extension}",
+            "model_part_index": part_index}
 
-    display_name = _clean_display_name(stem) or _clean_display_name(raw_stem) or "未命名模型"
-    key = re.sub(r"[^\w]+", " ", display_name.casefold(), flags=re.UNICODE)
-    key = re.sub(r"\s+", " ", key).strip()
-    variant = " · ".join(tags) if tags else "标准版"
-    return key or display_name.casefold(), display_name, variant, tags
+
+def model_group_info(filename: str) -> tuple[str, str, str, list[str]]:
+    """Return the existing display metadata interface; never rename source files."""
+    info = _archive_info(filename)
+    return (info["model_group_key"], info["model_group_name"],
+            info["model_variant"], info["model_variant_tags"])
 
 
 def annotate_model_groups(rows: list[dict]) -> None:
-    """Add stable model-group metadata to archive catalog rows in place."""
+    """Derive grouping within one channel/topic snapshot without changing identity."""
     groups: dict[str, list[dict]] = {}
-    for row in rows:
-        key, name, variant, tags = model_group_info(str(row.get("filename", "")))
-        row["model_group_key"] = key
-        row["model_group_name"] = name
-        row["model_variant"] = variant
-        row["model_variant_tags"] = tags
-        groups.setdefault(key, []).append(row)
-
+    for index, row in enumerate(rows):
+        row.update(_archive_info(str(row.get("filename", ""))))
+        # Only explicitly numbered parts may form a multi-file download. A repost
+        # or a standalone archive with the same stem is a separate choice.
+        if row["model_part_index"] is None:
+            row["model_variant_key"] += f"|file:{row.get('message_id', index)}"
+        groups.setdefault(row["model_group_key"], []).append(row)
     for members in groups.values():
-        grouped = len(members) > 1
+        variants = len({row["model_variant_key"] for row in members})
         for row in members:
-            row["model_group"] = grouped
-            row["model_group_total"] = len(members) if grouped else 1
+            row["model_group"] = len(members) > 1
+            row["model_group_total"] = variants
+            row["model_group_file_total"] = len(members)

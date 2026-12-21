@@ -4,13 +4,13 @@
   const $ = (id) => document.getElementById(id);
   const escape = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const icon = (v) => `<i data-lucide="${v}" aria-hidden="true"></i>`;
-  const labels = { editing: "待完善", ready: "待生成", saving: "保存中", saved: "已保存", attention: "需处理", pending: "结果待确认" };
+  const labels = { editing: "待完善", ready: "待推送", saving: "保存中", saved: "已保存", attention: "需处理", pending: "结果待确认" };
   const fields = ["title", "price", "stock", "category", "format", "variant", "description"];
   const templateFields = { shop: "shop_name", price: "default_price", stock: "default_stock", category: "default_category",
     format: "default_format", variant: "default_variant", description: "default_description", url: "publish_url", target: "save_target" };
   let api;
   const state = { rows: [], template: {}, selected: new Set(), filter: "all", active: "", form: null,
-    dirty: false, pending: false, request: null, image: 0, error: "", fetched: false, shop: {} };
+    dirty: false, pending: false, request: null, image: 0, error: "", fetched: false, shop: {}, review: null, confirmation: null };
   const icons = () => window.lucide?.createIcons();
   function markup(id, value) {
     const el = $(id);
@@ -23,11 +23,15 @@
   }
   const activeRow = () => state.rows.find((r) => r.id === state.active);
   const warehouse = () => state.template.qianniu_save_target === "warehouse";
+  const storedInWarehouse = (row) => row.save_target === "warehouse" || row.confirmed_by === "warehouse_receipt";
+  const statusLabel = (row) => row.status === "saved" && storedInWarehouse(row) ? "已入仓" : labels[row.status] || row.status;
+  const destination = () => ({ target: state.template.qianniu_save_target, shop: state.template.qianniu_shop_name?.trim(),
+    url: state.template.qianniu_publish_url });
   const readonly = () => !state.form || state.form.remote_device || ["saving", "saved", "pending"].includes(state.form.status) || Boolean(state.form.remote_url);
   const busy = () => state.pending || api.isBusy();
   function visibleRows() {
     const query = $("draft-search").value.trim().toLocaleLowerCase();
-    return state.rows.filter((r) => (!query || `${r.title} ${r.filename} ${r.message_id} ${r.shop_name}`.toLocaleLowerCase().includes(query))
+    return state.rows.filter((r) => (!query || `${r.title} ${r.filename} ${r.message_id} ${r.shop_name} ${r.warehouse_item_id || ""} ${r.warehouse_candidate_id || ""}`.toLocaleLowerCase().includes(query))
       && (state.filter === "all" || state.filter === "ready" && ["editing", "ready"].includes(r.status)
         || state.filter === "attention" && ["attention", "pending"].includes(r.status) || state.filter === r.status));
   }
@@ -92,12 +96,29 @@
     catch (error) { note(errorId, error.message.replace(/^\/api\/[^：:\s]+[:：]\s*/, "")); }
     finally { state.pending = false; await refresh(); render(); }
   }
-  async function publish(ids) {
+  async function preflight(ids) {
+    if (!ids.length || ids.length > 20) throw new Error("每批可推送 1 至 20 件商品，请调整选择范围");
+    const target = destination();
     await saveLocal();
     const rows = ids.map((id) => state.rows.find((r) => r.id === id));
     if (rows.some((r) => !r || r.remote_device || ["saving", "saved", "pending"].includes(r.status))) throw new Error("请选择尚未提交千牛的本机资料");
-    await api.post("/api/drafts/publish", { entries: rows.map((r) => ({ id: r.id, revision: r.revision })) });
-    api.notice(warehouse() ? "已开始填写并保存到千牛仓库" : "已开始填写并保存千牛草稿");
+    const report = await api.post("/api/drafts/preflight", { destination: target, entries: rows.map((r) => ({ id: r.id, revision: r.revision })) });
+    const entries = report.items.filter((r) => !r.error).map(({ id, revision }) => ({ id, revision }));
+    state.review = { destination: report.destination, entries };
+    const inStock = report.destination.target === "warehouse";
+    $("draft-preflight-shop").textContent = `${report.destination.shop} · ${inStock ? "淘宝仓库（未上架）" : "千牛草稿箱"}`;
+    $("draft-preflight-summary").textContent = `${entries.length} 件通过，${report.items.length - entries.length} 件需处理。${inStock ? "每件创建一个未上架商品，规格备注不会生成多规格选项。" : "仅保存草稿。"}未通过的资料保留在本地。`;
+    markup("draft-preflight-list", report.items.map((r) => `<div class="draft-review-row"><div><strong>${escape(r.title)}</strong><small class="${r.error ? "issue" : ""}">${escape(r.error || `¥${r.price} · 库存 ${r.stock} · 主图 ${r.images} 张`)}</small></div><span class="draft-row-status${r.error ? " attention" : ""}">${r.error ? "需处理" : "通过"}</span></div>`).join(""));
+    $("draft-preflight-submit").textContent = entries.length ? `${inStock ? "推送到仓库" : "保存到草稿箱"}（${entries.length}）` : "暂无可推送商品";
+    note("draft-preflight-error", "");
+    $("draft-preflight-dialog").showModal();
+  }
+  async function publish() {
+    const review = state.review;
+    if (!review?.entries.length || api.isBusy()) throw new Error("请等待当前任务完成后重新检查");
+    await api.post("/api/drafts/publish", review);
+    $("draft-preflight-dialog").close();
+    api.notice(review.destination.target === "warehouse" ? "已开始推送到淘宝仓库（未上架）" : "已开始保存千牛草稿");
     await api.refreshWorkbench();
   }
   function renderEditor() {
@@ -108,16 +129,19 @@
     const latest = activeRow();
     const conflict = state.dirty && latest && latest.revision !== row.revision;
     $("draft-identity").textContent = `${row.shop_name || "待绑定店铺"} · ${row.id.slice(0, 8)}`;
-    $("draft-status").textContent = `${labels[latest?.status || row.status] || row.status}${row.remote_device ? " · 其他设备" : ""}`;
+    $("draft-status").textContent = `${statusLabel(latest || row)}${row.remote_device ? " · 其他设备" : ""}`;
     $("draft-status").className = `badge ${["pending", "attention", "editing"].includes(latest?.status) ? "amber" : ""}`;
-    const storedInWarehouse = row.confirmed_by === "warehouse_receipt";
-    const stages = ["上传夸克", "整理资料", "填写千牛", storedInWarehouse || row.status !== "saved" && warehouse() ? "保存仓库" : "草稿保存"];
+    const inStock = ["saving", "pending", "saved"].includes(row.status) ? storedInWarehouse(row) : warehouse();
+    const stages = ["上传夸克", "整理资料", "填写千牛", inStock ? "保存仓库" : "草稿保存"];
     markup("draft-stages", stages.map((label, i) => `<li class="${i === 0 || i === 1 && !(row.missing || []).length || row.status === "saved" ? "done" : i === 2 && row.status === "saving" ? "current" : ""}"><span>${i + 1}</span>${label}</li>`).join(""));
     $("draft-source-file").textContent = row.filename;
     $("draft-source-message").textContent = row.message_id > 0 ? `${row.chat} · 消息 #${row.message_id}` : "本地素材";
     $("draft-shop").textContent = `目标店铺：${row.shop_name || "尚未绑定"}`;
     $("draft-delivery-link").href = safeURL(row.share_url);
-    $("draft-title-count").textContent = `${$("draft-title").value.length} / 60`;
+    const title = $("draft-title").value.trim();
+    const units = inStock ? Array.from(title).reduce((n, c) => n + (c.codePointAt(0) < 128 ? 1 : 2), 0) : Array.from(title).length;
+    $("draft-title-count").textContent = `${inStock ? "中文计 2 · " : ""}${units} / 60`;
+    $("draft-title-count").classList.toggle("incomplete", units > 60);
     for (const f of fields) $(`draft-${f}`).disabled = readonly() || state.pending;
     const images = row.images || [];
     const current = images.find((image) => image.index === state.image);
@@ -134,10 +158,13 @@
     }).join(""));
     $("draft-set-cover").disabled = readonly() || state.pending || !images.length || row.image_indices[0] === state.image;
     const missing = localMissing();
+    if (units > 60) missing.push("缩短商品标题");
     $("draft-validation").textContent = missing.length ? `待补充：${missing.join("、")}` : row.shop_name ? "商品资料已就绪" : "商品资料已就绪 · 待绑定店铺";
     $("draft-validation").classList.toggle("incomplete", Boolean(missing.length));
     note("draft-record-error", latest?.error || "");
-    $("draft-receipt").textContent = row.saved_at ? `${row.confirmed_by === "manual" ? "人工核对已记录" : storedInWarehouse ? "已保存到千牛仓库（未上架）" : "千牛保存回执已确认"} · ${new Date(row.saved_at).toLocaleString("zh-CN")}` : "";
+    const receipt = inStock ? `已存入淘宝仓库（未上架）${row.warehouse_item_id ? ` · 商品 ID ${row.warehouse_item_id}` : ""}` : "千牛保存已确认";
+    $("draft-receipt").textContent = row.saved_at ? `${receipt}${row.confirmed_by === "manual" ? " · 人工核对" : ""} · ${new Date(row.saved_at).toLocaleString("zh-CN")}` :
+      row.warehouse_candidate_id ? `待核对商品 ID：${row.warehouse_candidate_id}（尚未确认入仓）` : row.manual_retry ? "请手动推送这条资料" : "";
     $("draft-save-note").textContent = conflict ? "资料已变化，请重新读取后编辑" : state.dirty ? "有未保存的修改" : row.remote_device ? "其他设备的草稿，仅可查看" : "资料已保存至工作台";
     $("draft-reload").hidden = !conflict;
     $("draft-save-local").disabled = readonly() || state.pending || conflict || !state.dirty;
@@ -186,22 +213,24 @@
     $("draft-import").hidden = !shown;
     $("nav-drafts").textContent = state.fetched ? state.rows.length : "—";
     renderShop();
-    markup("draft-publish", `${icon("notebook-pen")}${warehouse() ? "保存到千牛仓库" : "保存到千牛草稿"}`);
-    markup("draft-publish-selected", `${icon("notebook-pen")}${warehouse() ? "批量保存千牛仓库" : "批量保存千牛草稿"}`);
+    markup("draft-publish", `${icon("notebook-pen")}${warehouse() ? "检查并推送到仓库" : "检查并保存草稿"}`);
+    markup("draft-publish-selected", `${icon("notebook-pen")}${warehouse() ? "批量检查并入仓" : "批量检查草稿"}`);
+    $("draft-preflight-submit").disabled = busy() || !state.review?.entries.length;
+    $("draft-confirm-submit").disabled = busy();
     if (!shown) return;
     $("draft-auto-create").checked = state.template.qianniu_auto_create_draft === true;
     $("draft-auto-create").disabled = busy() || !state.fetched;
     $("draft-auto-summary").textContent = state.template.qianniu_auto_save_draft ? `夸克上传完成 → 整理资料 → ${warehouse() ? "保存千牛仓库" : "保存千牛草稿"}` : "夸克上传完成后整理商品资料";
     if (state.error) note("draft-error", state.error);
-    markup("draft-tabs", [["all", "全部"], ["ready", "待生成"], ["saving", "保存中"], ["saved", "已保存"], ["attention", "需处理"]].map(([status, title]) => {
+    markup("draft-tabs", [["all", "全部"], ["ready", "待推送"], ["saving", "保存中"], ["saved", "已保存"], ["attention", "需处理"]].map(([status, title]) => {
       const count = state.rows.filter((r) => status === "all" || status === "ready" && ["editing", "ready"].includes(r.status) || status === "attention" && ["pending", "attention"].includes(r.status) || r.status === status).length;
       return `<button type="button" data-draft-filter="${status}" aria-pressed="${state.filter === status}">${title}<span>${count}</span></button>`;
     }).join(""));
     const rows = visibleRows();
-    markup("draft-list", rows.map((row) => `<div class="draft-row${row.id === state.active ? " active" : ""}"><input type="checkbox" data-draft-select="${escape(row.id)}" aria-label="选择 ${escape(row.title)}" ${state.selected.has(row.id) ? "checked" : ""} ${row.remote_device || ["saving", "saved", "pending"].includes(row.status) ? "disabled" : ""}><button class="draft-row-open" type="button" data-draft-open="${escape(row.id)}">${row.images?.length ? `<img src="${escape(safeURL(row.images.find((im) => im.index === row.image_indices[0])?.url || row.images[0]?.url, true))}" alt="" loading="lazy">` : `<span class="draft-row-placeholder">${icon("image")}</span>`}<span class="draft-row-copy"><strong>${escape(row.title || row.filename)}</strong><small>${escape(row.shop_name || "待绑定店铺")} · #${escape(row.message_id || "本地")}</small><span class="draft-row-status ${["attention", "pending"].includes(row.status) ? "attention" : ""}">${escape(labels[row.status] || row.status)}</span></span>${icon("chevron-right")}</button></div>`).join(""));
+    markup("draft-list", rows.map((row) => `<div class="draft-row${row.id === state.active ? " active" : ""}"><input type="checkbox" data-draft-select="${escape(row.id)}" aria-label="选择 ${escape(row.title)}" ${state.selected.has(row.id) ? "checked" : ""} ${row.remote_device || ["saving", "saved", "pending"].includes(row.status) ? "disabled" : ""}><button class="draft-row-open" type="button" data-draft-open="${escape(row.id)}">${row.images?.length ? `<img src="${escape(safeURL(row.images.find((im) => im.index === row.image_indices[0])?.url || row.images[0]?.url, true))}" alt="" loading="lazy">` : `<span class="draft-row-placeholder">${icon("image")}</span>`}<span class="draft-row-copy"><strong>${escape(row.title || row.filename)}</strong><small>${escape(row.shop_name || "待绑定店铺")} · ${row.warehouse_item_id ? `商品 ${escape(row.warehouse_item_id)}` : `#${escape(row.message_id || "本地")}`}</small><span class="draft-row-status ${["attention", "pending"].includes(row.status) ? "attention" : ""}">${escape(statusLabel(row))}</span></span>${icon("chevron-right")}</button></div>`).join(""));
     $("draft-list-count").textContent = `${rows.length} 条`;
     $("draft-list-empty").hidden = Boolean(rows.length);
-    $("draft-selection-count").textContent = `已选 ${state.selected.size} 项`;
+    $("draft-selection-count").textContent = `已选 ${state.selected.size} / 20`;
     const selectable = rows.filter((r) => !r.remote_device && !["saving", "saved", "pending"].includes(r.status));
     $("draft-select-all").checked = Boolean(selectable.length) && selectable.every((r) => state.selected.has(r.id));
     $("draft-select-all").indeterminate = selectable.some((r) => state.selected.has(r.id)) && !$("draft-select-all").checked;
@@ -210,6 +239,30 @@
     $("draft-open-template").disabled = state.pending || !state.fetched;
     renderEditor();
   }
+  function renderTarget() {
+    const inStock = $("dt-target").value === "warehouse";
+    $("dt-selectors").closest("details").hidden = inStock;
+    $("dt-url-label").textContent = inStock ? "淘宝复制商品页链接" : "千牛商品发布页面";
+    $("dt-target-help").textContent = inStock
+      ? "在千牛选择同类目的单规格商品，点击“复制商品”，粘贴打开后的完整地址。提交时只放入仓库，不上架。"
+      : "填写实际发布页面链接，并在下方配置保存草稿的控件和成功提示。";
+  }
+  function renderConfirmation() {
+    const absent = $("draft-confirm-result").value === "absent";
+    const input = $("draft-confirm-url");
+    const inStock = storedInWarehouse(state.confirmation);
+    input.closest("label").hidden = absent;
+    input.disabled = absent;
+    input.type = inStock ? "text" : "url";
+    input.value = inStock ? state.confirmation.warehouse_candidate_id || "" : "";
+    input.readOnly = Boolean(input.value);
+    $("draft-confirm-label").textContent = inStock ? "淘宝商品 ID（核对未上架的仓库商品）" : "千牛中的草稿页面地址";
+    $("draft-confirm-checked").checked = false;
+    $("draft-confirm-description").textContent = absent ? "已核对店铺，确认没有创建、没有仍在处理的提交。恢复后需手动推送。"
+      : inStock ? "已在目标店铺核对商品 ID、标题及未上架状态" : "已核对店铺、商品标题和草稿内容";
+    $("draft-confirm-submit").textContent = absent ? "恢复编辑" : "记录核对结果";
+    note("draft-confirm-error", "");
+  }
   async function openTemplate() {
     await refresh();
     if (!state.fetched) throw new Error("发布模板尚未读取");
@@ -217,16 +270,14 @@
     $("dt-auto-create").checked = Boolean(state.template.qianniu_auto_create_draft);
     $("dt-auto-save").checked = Boolean(state.template.qianniu_auto_save_draft);
     $("dt-selectors").value = JSON.stringify(state.template.qianniu_form_selectors || {}, null, 2);
-    $("dt-selectors").closest("details").hidden = $("dt-target").value === "warehouse";
+    renderTarget();
     note("dt-error", "");
     $("draft-template-dialog").showModal();
     renderShop();
   }
   function init(bridge) {
     api = bridge;
-    $("dt-target").addEventListener("change", () => {
-      $("dt-selectors").closest("details").hidden = $("dt-target").value === "warehouse";
-    });
+    $("dt-target").addEventListener("change", renderTarget);
     for (const f of fields) $(`draft-${f}`).addEventListener("input", () => { state.dirty = true; renderEditor(); });
     $("draft-editor-form").addEventListener("submit", (event) => {
       event.preventDefault(); void perform(async () => { await saveLocal(); api.notice("商品资料已保存"); });
@@ -264,8 +315,10 @@
     });
     for (const b of document.querySelectorAll("[data-draft-close]")) b.addEventListener("click", () => b.closest("dialog").close());
     $("draft-reload").addEventListener("click", () => { setForm(activeRow()); renderEditor(); });
-    $("draft-publish").addEventListener("click", () => void perform(() => publish([state.active])));
-    $("draft-publish-selected").addEventListener("click", () => void perform(() => publish([...state.selected])));
+    $("draft-publish").addEventListener("click", () => void perform(() => preflight([state.active])));
+    $("draft-publish-selected").addEventListener("click", () => void perform(() => preflight([...state.selected])));
+    $("draft-preflight-submit").addEventListener("click", () => void perform(publish, "draft-preflight-error"));
+    $("draft-preflight-dialog").addEventListener("close", () => { state.review = null; });
     for (const id of ["draft-open-template", "draft-settings-template"]) $(id).addEventListener("click", () => void perform(openTemplate));
     const login = async () => {
       if (api.isBusy()) throw new Error("请等待当前任务结束");
@@ -322,13 +375,24 @@
       $("draft-import-dialog").close(); await refresh(); setForm(state.rows.find((r) => r.id === result.ids[0])); api.notice(result.message);
     }, "draft-import-error"));
     $("draft-confirm").addEventListener("click", () => {
-      $("draft-confirm-url").value = ""; $("draft-confirm-checked").checked = false; note("draft-confirm-error", ""); $("draft-confirm-dialog").showModal();
+      state.confirmation = structuredClone(state.form);
+      $("draft-confirm-context").textContent = `${state.form.shop_name} · ${state.form.title}`;
+      $("draft-confirm-result").value = "saved";
+      renderConfirmation();
+      $("draft-confirm-dialog").showModal();
     });
+    $("draft-confirm-result").addEventListener("change", renderConfirmation);
     $("draft-confirm-form").addEventListener("submit", (event) => {
       event.preventDefault();
       void perform(async () => {
-        await api.post("/api/drafts/confirm", { id: state.active, revision: state.form.revision, confirm: $("draft-confirm-checked").checked, remote_url: $("draft-confirm-url").value.trim() });
-        $("draft-confirm-dialog").close(); api.notice("已记录人工核对结果");
+        const { id, revision } = state.confirmation;
+        const absent = $("draft-confirm-result").value === "absent";
+        const checked = $("draft-confirm-checked").checked;
+        const field = storedInWarehouse(state.confirmation) ? "item_id" : "remote_url";
+        const result = absent
+          ? await api.post("/api/drafts/reopen", { id, revision, confirmed_absent: checked })
+          : await api.post("/api/drafts/confirm", { id, revision, confirm: checked, [field]: $("draft-confirm-url").value.trim() });
+        $("draft-confirm-dialog").close(); api.notice(result.message);
       }, "draft-confirm-error");
     });
     $("draft-hero-image").addEventListener("error", () => note("draft-error", "商品图片读取失败，请检查本地缓存或数据库同步状态"));

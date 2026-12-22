@@ -35,4 +35,4 @@ Copy-Item (Join-Path $root "README_TEST.md") (Join-Path $out "README_TEST.md") -
 & $python (Join-Path $root "package_portable.py") $out (Join-Path $root "config\test.example.json") (Join-Path $dist "$name.zip")
 if ($LASTEXITCODE -ne 0) { throw "Portable ZIP build or privacy check failed." }
 Write-Host "Build complete: $out"
-Write-Host "Start with start_ui.cmd. Chromium is not bundled; configure a browser path only for Quark uploads."
+Write-Host "Start with start_ui.cmd. The workbench detects installed browsers for Quark and Qianniu, preferring Google Chrome."

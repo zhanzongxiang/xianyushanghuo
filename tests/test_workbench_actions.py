@@ -208,6 +208,8 @@ def app(tmp_path, monkeypatch):
     (True, "new.zip", "waiting", False, 1),
     (False, "new.zip", "waiting", False, 0),
     (True, "new.part1.zip", "waiting", False, 0),
+    (True, "new 第1卷.zip", "waiting", False, 0),
+    (True, "new Part 1 of 2.zip", "waiting", False, 0),
     (True, "new.zip", "completed", False, 0),
     (True, "new.zip", "link_pending", False, 0),
     (True, "new.zip", "waiting", True, 1),
@@ -268,6 +270,55 @@ def test_download_button_overrides_default_without_saving_config(
     assert app.store.get(identity)["download_status"] == "completed"
     assert app.store.get(identity)["upload_status"] == ("completed" if requested_upload else "waiting")
     assert app.config_path.read_bytes() == original_config
+
+
+def test_channel_parts_api_rechecks_scope_and_supports_correction(app):
+    catalog = web_ui.ChannelCatalog(app.store.config.output_dir)
+    page = catalog_page([100, 99], 95)
+    for row, name in zip(page["messages"], ("Model.part2.rar", "Model.part1.rar")):
+        row["filename"] = name
+    catalog.merge("fixture_channel", page)
+    current = lambda: app.get("/api/channel-messages")[1]["messages"]
+    key = current()[0]["model_review_key"]
+    request = {"channel": "fixture_channel", "key": key, "decision": "separate"}
+    for invalid in ({"channel": "other_channel"}, {"key": "stale"}, {"decision": "together"},
+                    {"decision": []}, {"ids": [99]}):
+        assert app.post("/api/channel-parts", {**request, **invalid})[0] == 400
+    assert current()[0]["series_total"] == 2
+    assert app.post("/api/channel-parts", request)[0] == 200
+    assert all(not row["model_group"] and not row["series"] for row in current())
+    assert app.post("/api/channel-parts", {**request, "decision": "auto"})[0] == 200
+    assert current()[0]["series_total"] == 2
+
+
+@pytest.mark.parametrize("decision", ["auto", "together", "separate"])
+def test_channel_candidates_are_not_auto_uploaded_as_individual_products(app, monkeypatch, decision):
+    catalog = web_ui.ChannelCatalog(app.store.config.output_dir)
+    page = catalog_page([100, 99], 95)
+    for row, name in zip(page["messages"], ("Model pt2.zip", "Model pt1.zip")):
+        row["filename"] = name
+    catalog.merge("fixture_channel", page)
+    key = catalog.snapshot("fixture_channel")["messages"][0]["model_review_key"]
+    catalog.review_parts("fixture_channel", key, decision)
+
+    class Telegram(web_ui.TelethonTelegramAdapter):
+        def list_archives(self, channel, **options):
+            job = options["take_request"]()
+            source = self.download_dir / job["filename"]
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("model.stl", "fixture model")
+            self.on_event({"chat": "fixture_channel", "message_id": job["message_id"],
+                           "filename": job["filename"], "local_path": str(source),
+                           "download_status": "completed"})
+            options["on_request_done"](job, {}, "")
+            assert options["close_requests"]()
+            return page
+
+    monkeypatch.setattr(web_ui, "TelethonTelegramAdapter", Telegram)
+    assert app.post("/api/channel-download", {"ids": [99], "auto_upload_after_download": True})[0] == 200
+    app.run()
+    assert not app.state.error
+    assert len(app.calls) == int(decision == "separate")
 
 
 @pytest.mark.parametrize("entry_action", ["channel-scan", "channel-cover", "channel-download"])
@@ -337,7 +388,8 @@ def test_download_upload_mode_requires_a_boolean_before_start(app, path, invalid
 
 
 @pytest.mark.parametrize("provider", ["local", "quark_api", "quark_cli", "quark_browser"])
-def test_download_upload_checks_cloud_settings_but_only_download_does_not(app, provider):
+def test_download_upload_checks_cloud_settings_but_only_download_does_not(app, provider, monkeypatch):
+    monkeypatch.setattr(web_ui, "detect_browsers", lambda: [])
     values = json.loads(app.config_path.read_text(encoding="utf-8"))
     values.update(upload_provider=provider, quark_cookie="", browser_executable_path="",
                   quark_cli_script_path="", quark_cli_node_command="node", quark_cli_mode="wsl")

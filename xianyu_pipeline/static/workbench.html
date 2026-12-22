@@ -105,15 +105,18 @@
           <section class="draft-queue" aria-label="草稿队列">
             <div id="draft-tabs" class="draft-tabs" role="group" aria-label="筛选草稿状态"></div>
             <div class="draft-search"><i data-lucide="search"></i><input id="draft-search" type="search" placeholder="搜索商品、文件或商品 / 消息 ID" aria-label="搜索商品草稿"></div>
+            <select id="draft-delivery-filter" aria-label="交付管理"></select>
             <div class="draft-selection"><label><input id="draft-select-all" type="checkbox">全选当前列表</label><span id="draft-list-count"></span></div>
             <div id="draft-list" class="draft-list"></div>
             <div id="draft-list-empty" class="draft-empty" hidden><i data-lucide="notebook-pen"></i><h2>暂无商品草稿</h2><p>从已上传的素材中添加</p></div>
-            <div class="draft-batch"><span id="draft-selection-count">已选 0 项</span><button id="draft-publish-selected" type="button" disabled><i data-lucide="notebook-pen"></i>批量保存千牛草稿</button></div>
+            <div class="draft-batch"><span id="draft-selection-count">已选 0 项</span><button id="draft-bulk" type="button" disabled>批量编辑</button><button id="draft-publish-selected" type="button" disabled>批量检查</button></div>
           </section>
           <section class="draft-editor" aria-label="商品资料">
             <div id="draft-editor-empty" class="draft-empty"><i data-lucide="panel-right"></i><h2>选择商品资料</h2></div>
             <form id="draft-editor-form" hidden>
-              <div class="draft-editor-head"><div><h2>商品资料</h2><small id="draft-identity"></small></div><span id="draft-status" class="badge"></span></div>
+              <div class="draft-editor-head"><div><h2>商品资料</h2><small id="draft-identity"></small></div>
+                <div class="draft-delivery-actions"><span id="draft-status" class="badge"></span>
+                  <button type="button" id="draft-copy"><i data-lucide="copy"></i>复制交付内容</button></div></div>
               <div class="draft-editor-body">
                 <ol id="draft-stages" class="draft-stages" aria-label="处理阶段"></ol>
                 <div class="draft-form-columns">
@@ -125,25 +128,48 @@
                     <h3 class="draft-source-heading">关联素材</h3>
                     <p id="draft-source-file" class="draft-source-file"></p>
                     <p id="draft-source-message" class="draft-muted"></p>
-                    <div class="draft-cloud-receipt"><i data-lucide="cloud-check"></i><div><strong>夸克上传已完成</strong><small id="draft-shop"></small></div></div>
-                    <a id="draft-delivery-link" class="text-button" target="_blank" rel="noopener noreferrer"><i data-lucide="link-2"></i>交付资料</a>
-                    <small class="draft-muted">网盘链接单独保存在交付资料中</small>
+                    <div id="draft-versions"></div>
+                    <div class="draft-cloud-receipt"><i data-lucide="cloud-check"></i><div><strong id="draft-delivery-status"></strong><small id="draft-shop"></small></div></div>
+                    <div class="draft-delivery-actions">
+                      <a id="draft-delivery-link" class="text-button" target="_blank" rel="noopener noreferrer">打开链接</a>
+                      <button type="button" id="draft-renew" class="text-button">更新链接</button>
+                    </div>
+                    <small class="draft-muted" id="draft-delivery-note"></small>
                   </section>
                   <section class="draft-fields" aria-label="商品基本资料">
                     <label>商品标题<textarea id="draft-title" rows="2" maxlength="60"></textarea></label>
                     <div class="draft-field-foot"><span>目标平台：千牛</span><span id="draft-title-count"></span></div>
                     <div class="draft-field-pair"><label>商品价格<input id="draft-price" type="number" min="0.01" max="99999999.99" step="0.01" placeholder="待填写"></label><label>库存数量<input id="draft-stock" type="number" min="1" max="999999999" step="1" required></label></div>
-                    <label>商品类目<input id="draft-category" type="text" maxlength="200" placeholder="填写店铺可发布的类目"></label>
+                    <div class="draft-category-field">
+                      <label for="draft-category">商品类目</label>
+                      <button type="button" class="text-button" id="draft-category-read"><i data-lucide="list-tree"></i>读取淘宝类目</button>
+                      <input id="draft-category" type="text" maxlength="200" placeholder="填写店铺可发布的类目">
+                      <small class="draft-muted" id="draft-category-status" role="status" hidden></small>
+                      <div class="draft-category-choices" id="draft-category-choices" hidden>
+                        <select id="draft-category-list" aria-label="淘宝商品类目"></select>
+                        <button type="button" id="draft-category-apply">填入草稿</button>
+                      </div>
+                    </div>
                     <div class="draft-field-pair"><label>文件格式<input id="draft-format" type="text" maxlength="80" placeholder="按实际文件填写"></label><label>商品规格<input id="draft-variant" type="text" maxlength="200"></label></div>
                     <label>商品详情<textarea id="draft-description" rows="6" maxlength="12000"></textarea></label>
                   </section>
                 </div>
-                <p id="draft-validation" class="draft-validation" role="status"></p>
                 <p id="draft-record-error" class="error-note" role="alert" hidden></p>
                 <p id="draft-receipt" class="draft-muted"></p>
                 <div class="draft-record-actions"><a id="draft-export" class="text-button"><i data-lucide="package"></i>导出发布资料</a><a id="draft-remote" class="text-button" target="_blank" rel="noopener noreferrer" hidden><i data-lucide="external-link"></i>查看千牛</a><button id="draft-confirm" class="text-button" type="button" hidden><i data-lucide="badge-check"></i>核对保存结果</button></div>
               </div>
-              <footer class="draft-editor-footer"><span id="draft-save-note" role="status"></span><div><button id="draft-reload" type="button" hidden><i data-lucide="refresh-cw"></i>重新读取</button><button id="draft-save-local" type="submit"><i data-lucide="save"></i>保存资料</button><button id="draft-publish" type="button" class="primary"><i data-lucide="notebook-pen"></i>保存到千牛草稿</button></div></footer>
+              <footer class="draft-editor-footer">
+                <div class="draft-feedback">
+                  <p id="draft-validation" class="draft-validation" role="status"></p>
+                  <span id="draft-save-note" role="status"></span>
+                </div>
+                <div class="draft-actions">
+                  <button id="draft-reload" type="button" hidden><i data-lucide="refresh-cw"></i>重新读取</button>
+                  <button id="draft-save-local" type="submit" aria-describedby="draft-save-note"><i data-lucide="save"></i>保存到工作台</button>
+                  <button id="draft-next" type="button" class="primary" aria-describedby="draft-validation" hidden></button>
+                  <button id="draft-publish" type="button" class="primary" aria-describedby="draft-validation"><i data-lucide="notebook-pen"></i>保存到千牛草稿</button>
+                </div>
+              </footer>
             </form>
           </section>
         </div>
@@ -331,8 +357,16 @@
             </div></section>
             <section id="settings-sec-download" class="form-section"><h2>浏览器与下载</h2><p class="form-section-desc">配置本地保存目录、下载引擎与并发参数及压缩包校验程序。</p><div class="form-grid">
               <label class="wide">下载保存目录<input id="inbox_dir" type="text" placeholder="D:\TelegramDownloads" spellcheck="false" autocomplete="off"><span class="field-hint">更改后仅新下载使用新目录，已有素材保留在原位置。</span></label>
-              <label id="browser-path-field" class="wide">浏览器程序路径（Chrome / Edge / Chromium）<input id="browser_executable_path" placeholder="浏览器可执行文件的完整路径" spellcheck="false"></label>
-              <div class="wide browser-info-field"><span>夸克浏览器</span><output id="browser-info">尚未读取</output></div>
+              <div id="browser-path-field" class="wide">
+                <label for="browser-choice">浏览器（夸克与千牛）</label>
+                <div class="browser-choice-row">
+                  <select id="browser-choice" aria-describedby="browser-hint"><option value="">正在识别本机浏览器…</option></select>
+                  <button id="browser-detect" type="button" title="重新检测浏览器" aria-label="重新检测浏览器"><i data-lucide="refresh-cw"></i><span>重新检测</span></button>
+                </div>
+                <label id="browser-custom" hidden>浏览器程序路径<input id="browser_executable_path" placeholder="浏览器主程序的完整 .exe 路径" autocomplete="off" spellcheck="false" aria-describedby="browser-hint"></label>
+                <span id="browser-hint" class="field-hint" role="status"></span>
+              </div>
+              <div class="wide browser-info-field" hidden><span>夸克专用目录</span><output id="browser-info"></output></div>
               <label>下载启动 / 无进展等待（秒）<input id="download_start_timeout_seconds" type="number" min="1" max="86400" step="1"></label>
               <label>下载传输时限（秒）<input id="download_transfer_timeout_seconds" type="number" min="1" max="604800" step="1"></label>
               <label>同时下载文件数<input id="download_file_concurrency" type="number" min="1" max="2" step="1"></label>
@@ -346,9 +380,15 @@
               <label>上传方式<select id="upload_provider"><option value="local">本地模拟（先验证下载）</option><option value="quark_api">夸克 API 批量上传</option><option value="quark_cli">夸克 CLI / WSL</option><option value="quark_browser">夸克网页上传</option></select></label>
               <label class="toggle-field"><span>默认下载后自动上传（分卷除外）</span><input id="auto_upload_after_download" type="checkbox" role="switch"></label>
               <label>分享有效期<select id="quark_share_expire_days"><option value="7">7天（默认）</option><option value="1">1天</option><option value="30">30天</option><option value="0">永久有效</option></select></label>
+              <div id="quark-account" class="wide browser-info-field" hidden>
+                <button id="quark-api-login" type="button" disabled><i data-lucide="qr-code"></i>夸克扫码登录</button>
+                <button id="quark-login" type="button" disabled hidden><i data-lucide="log-in"></i>登录夸克网页</button>
+                <output id="quark-api-login-status" role="status">尚未登录</output>
+                <span id="quark-web-hint" hidden>登录后请填写目标文件夹地址。</span>
+                <button id="quark-logout" type="button" class="text-button danger-button" disabled><i data-lucide="log-out"></i>退出夸克账号</button>
+              </div>
               <div id="quark-api-fields" class="wide form-grid" hidden>
                 <label class="wide">夸克 Cookie（可扫码获取）<input id="quark_cookie" type="password" autocomplete="new-password" spellcheck="false" placeholder="扫码登录或粘贴 Cookie"><span id="quark-cookie-status" class="field-hint">未配置</span></label>
-                <div class="wide browser-info-field"><button id="quark-api-login" type="button" disabled><i data-lucide="qr-code"></i>夸克扫码登录</button><output id="quark-api-login-status" role="status">尚未登录</output></div>
                 <div class="wide quark-folder-setting"><label>上传目标目录<input id="quark_api_folder_path" type="text" readonly placeholder="根目录"></label><button id="quark-folder-browse" type="button" disabled><i data-lucide="folder-open"></i>选择目录</button></div>
                 <label>目标目录 FID<input id="quark_api_parent_fid" type="text" placeholder="0" spellcheck="false"></label>
                 <label>同时上传文件数<input id="quark_api_file_concurrency" type="number" min="1" max="3" step="1"></label>
@@ -373,7 +413,7 @@
             </div></section>
           </fieldset>
           <p id="form-error" class="error-note" role="alert" hidden></p>
-          <div class="form-actions"><button id="save-config" type="submit" class="primary" disabled><i data-lucide="save"></i>保存配置</button><button id="browser-check" type="button" disabled><i data-lucide="scan-line"></i>检查浏览器</button><button id="telegram-login" type="button" disabled><i data-lucide="log-in"></i>首次登录 Telegram</button><button id="quark-login" type="button" disabled><i data-lucide="log-in"></i>首次登录夸克网页</button><button id="quark-api-check" type="button" disabled hidden><i data-lucide="circle-check"></i>检查夸克 API</button><button id="quark-cli-login" type="button" disabled hidden><i data-lucide="log-in"></i>夸克 CLI 登录</button><button id="quark-cli-check" type="button" disabled hidden><i data-lucide="circle-check"></i>检查夸克 CLI</button><button id="reload-config" type="button" hidden><i data-lucide="refresh-cw"></i>重新读取配置</button><span id="config-dirty" role="status"></span></div>
+          <div class="form-actions"><button id="save-config" type="submit" class="primary" disabled><i data-lucide="save"></i>保存配置</button><button id="browser-check" type="button" disabled><i data-lucide="scan-line"></i>检查浏览器</button><button id="telegram-login" type="button" disabled><i data-lucide="log-in"></i>首次登录 Telegram</button><button id="quark-api-check" type="button" disabled hidden><i data-lucide="circle-check"></i>检查夸克 API</button><button id="quark-cli-login" type="button" disabled hidden><i data-lucide="log-in"></i>夸克 CLI 登录</button><button id="quark-cli-check" type="button" disabled hidden><i data-lucide="circle-check"></i>检查夸克 CLI</button><button id="reload-config" type="button" hidden><i data-lucide="refresh-cw"></i>重新读取配置</button><span id="config-dirty" role="status"></span></div>
         </form>
       </section>
       <dialog id="quark-folder-dialog" class="quark-folder-dialog" aria-labelledby="quark-folder-title">
@@ -397,28 +437,109 @@
         <form id="draft-template-form">
           <div class="draft-dialog-head"><h2 id="draft-template-title">发布模板</h2><button type="button" class="icon-button" data-draft-close title="关闭" aria-label="关闭发布模板"><i data-lucide="x"></i></button></div>
           <div class="draft-dialog-body">
+            <details class="draft-adapter-settings" id="dt-library">
+              <summary>店铺模板库 · 保存多套资料与复制来源</summary>
+              <label>已存模板<select id="dt-library-list"></select></label>
+              <label>模板名称<input id="dt-name" maxlength="100" placeholder="例如：预支撑 STL 套装"></label>
+              <div class="draft-field-pair"><label>标题前缀<input id="dt-prefix" maxlength="60"></label><label>标题后缀<input id="dt-suffix" maxlength="60"></label></div>
+              <p class="draft-muted">以下条件同时匹配时推荐此模板。留空的条件不限。</p>
+              <div class="draft-field-pair"><label>来源频道包含<input id="dt-channel" maxlength="100"></label><label>格式包含<input id="dt-match-format" maxlength="100" placeholder="STL"></label></div>
+              <label>模型类型关键词<input id="dt-keyword" maxlength="100" placeholder="例如：机甲"></label>
+              <p class="draft-muted">保存下方资料和发布位置，不改变自动推送开关。载入后点击底部“保存模板”可切换当前发布位置。</p>
+              <div class="draft-delivery-actions"><button type="button" id="dt-store">存入模板库</button><button type="button" id="dt-delete">删除此模板</button></div>
+              <p id="dt-library-note" role="status" class="draft-muted"></p>
+            </details>
             <label>目标店铺名称<input id="dt-shop" type="text" maxlength="100" placeholder="登录识别，或手动填写" autocomplete="off"></label>
             <div class="draft-shop-discovery">
               <div class="draft-shop-status"><output id="dt-shop-status" role="status">尚未识别店铺</output><button id="dt-shop-detect" type="button"><i data-lucide="scan-line"></i>登录并识别</button></div>
-              <div id="dt-shop-result" class="draft-shop-result" hidden><label>识别到的店铺<select id="dt-shop-candidate" aria-label="识别到的店铺"></select></label><button id="dt-shop-use" type="button"><i data-lucide="check"></i>确认使用</button></div>
+              <div id="dt-shop-result" class="draft-shop-result" hidden><label>识别到的店铺<select id="dt-shop-candidate" aria-label="识别到的店铺"></select></label><button id="dt-shop-use" type="button" class="primary"><i data-lucide="check"></i>确认使用</button></div>
             </div>
-            <label>默认商品类目<input id="dt-category" type="text" maxlength="200" placeholder="店铺中的实际类目"></label>
-            <div class="draft-field-pair"><label>默认价格<input id="dt-price" type="number" min="0.01" max="99999999.99" step="0.01" placeholder="留空时逐条填写"></label><label>默认库存<input id="dt-stock" type="number" min="1" max="999999999" step="1" required value="1"></label></div>
-            <div class="draft-field-pair"><label>默认文件格式<input id="dt-format" type="text" maxlength="80"></label><label>默认规格<input id="dt-variant" type="text" maxlength="200"></label></div>
-            <label>默认商品详情<textarea id="dt-description" rows="5" maxlength="12000"></textarea></label>
-            <p class="draft-muted">可用变量：{title}、{filename}、{format}。修改模板仅影响后续新增资料。</p>
-            <label class="draft-check"><input id="dt-auto-create" type="checkbox">夸克上传成功后自动整理商品资料</label>
-            <label class="draft-check"><input id="dt-auto-save" type="checkbox">资料完整后自动保存到所选千牛位置</label>
             <label>保存位置<select id="dt-target"><option value="warehouse">淘宝仓库（未上架，推荐）</option><option value="draft">千牛草稿箱（自定义页面）</option></select></label>
+            <div class="draft-product-source" id="dt-product-source" hidden>
+              <button id="dt-products-open" type="button" aria-haspopup="dialog"><i data-lucide="store"></i>从店铺选择商品</button>
+              <span class="draft-muted" id="dt-product-note" role="status"></span>
+            </div>
             <label><span id="dt-url-label">千牛商品发布页面</span><input id="dt-url" type="url" placeholder="https://" maxlength="2048" aria-describedby="dt-target-help"></label>
             <p id="dt-target-help" class="draft-muted"></p>
             <details class="draft-adapter-settings"><summary>千牛页面适配</summary><p class="draft-muted">自动保存需要实际店铺页面的控件选择器及草稿成功回执。未配置时可先编辑并导出资料。</p><label>页面控件（JSON）<textarea id="dt-selectors" rows="7" spellcheck="false" placeholder='{"shop":"","title":"","price":"","stock":"","category":"","description":"","images":"","save":"","success":""}'></textarea></label></details>
-            <p id="dt-error" class="error-note" role="alert" hidden></p>
+            <div class="draft-category-field">
+              <label for="dt-category">默认商品类目</label>
+              <button type="button" class="text-button" id="dt-category-read"><i data-lucide="list-tree"></i>读取淘宝类目</button>
+              <input id="dt-category" type="text" maxlength="200" placeholder="店铺中的实际类目">
+              <small class="draft-muted" id="dt-category-status" role="status" hidden></small>
+              <div class="draft-category-choices" id="dt-category-choices" hidden>
+                <select id="dt-category-list" aria-label="淘宝默认类目"></select>
+                <button type="button" id="dt-category-apply">填入模板</button>
+              </div>
+            </div>
+            <div class="draft-field-pair"><label>默认价格<input id="dt-price" type="number" min="0.01" max="99999999.99" step="0.01" placeholder="留空时逐条填写"></label><label>默认库存<input id="dt-stock" type="number" min="1" max="999999999" step="1" required value="1"></label></div>
+            <div class="draft-field-pair"><label>默认文件格式<input id="dt-format" type="text" maxlength="80"></label><label>默认规格<input id="dt-variant" type="text" maxlength="200"></label></div>
+            <label>默认商品详情<textarea id="dt-description" rows="5" maxlength="12000"></textarea></label>
+            <p class="draft-muted">可用变量：{title}、{filename}、{format}。确认店铺后会绑定本机未绑定的草稿。默认资料用于新草稿，已有草稿可单独采用默认类目。</p>
+            <label class="draft-check"><input id="dt-auto-create" type="checkbox">夸克上传成功后自动整理商品资料</label>
+            <label class="draft-check"><input id="dt-auto-save" type="checkbox">资料完整后自动保存到所选千牛位置</label>
           </div>
+          <p id="dt-error" class="error-note" role="alert" hidden></p>
           <div class="draft-dialog-foot"><button id="draft-login" type="button"><i data-lucide="log-in"></i>重新登录识别</button><button id="dt-save" type="submit" class="primary"><i data-lucide="save"></i>保存模板</button></div>
         </form>
       </dialog>
-      <dialog id="draft-import-dialog" class="draft-dialog" aria-labelledby="draft-import-title"><div class="draft-dialog-head"><h2 id="draft-import-title">从素材库添加</h2><button type="button" class="icon-button" data-draft-close title="关闭" aria-label="关闭"><i data-lucide="x"></i></button></div><div class="draft-dialog-body"><p id="draft-import-note" class="draft-muted"></p><div id="draft-import-list"></div><p id="draft-import-error" class="error-note" role="alert" hidden></p></div><div class="draft-dialog-foot"><button type="button" data-draft-close>取消</button><button id="draft-import-confirm" type="button" class="primary"><i data-lucide="plus"></i>整理商品资料</button></div></dialog>
+      <dialog id="dt-products-dialog" class="draft-dialog" aria-labelledby="dt-products-title">
+        <div class="draft-dialog-head"><h2 id="dt-products-title">选择模板商品</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭商品选择"><i data-lucide="x"></i></button></div>
+        <div class="draft-dialog-body">
+          <strong id="dt-products-shop"></strong>
+          <p class="draft-muted">选择同类目的单规格商品，核对复制页后可填入链接和类目。不会修改原商品。</p>
+          <div class="draft-product-tools">
+            <input id="dt-products-search" type="search" placeholder="在本页搜索标题或商品 ID" aria-label="在本页搜索标题或商品 ID" autocomplete="off" autofocus>
+            <button type="button" id="dt-products-refresh"><i data-lucide="refresh-cw"></i>重新读取</button>
+            <button type="button" id="dt-products-stop" hidden><i data-lucide="square"></i>停止</button>
+          </div>
+          <p class="draft-muted" id="dt-products-status" role="status"></p>
+          <div id="dt-products-list" class="draft-product-list"></div>
+          <div class="draft-product-pages" id="dt-products-pages" hidden>
+            <button type="button" id="dt-products-prev">上一页</button>
+            <span class="draft-muted" id="dt-products-page"></span>
+            <button type="button" id="dt-products-next">下一页</button>
+          </div>
+          <div class="draft-product-preview" id="dt-products-preview" role="status" hidden>
+            <strong id="dt-product-title"></strong>
+            <span id="dt-product-category"></span>
+          </div>
+          <p class="error-note" id="dt-products-error" role="alert" hidden></p>
+        </div>
+        <div class="draft-dialog-foot">
+          <button type="button" data-draft-close>返回模板</button>
+          <button type="button" class="primary" id="dt-products-apply" disabled><i data-lucide="check"></i>使用此模板</button>
+        </div>
+      </dialog>
+      <dialog id="draft-import-dialog" class="draft-dialog" aria-labelledby="draft-import-title">
+        <div class="draft-dialog-head"><h2 id="draft-import-title">从素材库添加</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭"><i data-lucide="x"></i></button></div>
+        <div class="draft-dialog-body">
+          <p id="draft-import-note" class="draft-muted"></p>
+          <label class="draft-check"><input id="draft-import-group" type="checkbox" checked>同模型不同版本整理为一件商品（夸克 API）</label>
+          <div id="draft-import-list"></div>
+          <div id="draft-import-review" hidden></div>
+          <p id="draft-import-error" class="error-note" role="alert" hidden></p>
+        </div>
+        <div class="draft-dialog-foot"><button type="button" id="draft-import-back" hidden>重新选择</button><button type="button" data-draft-close>取消</button><button id="draft-import-confirm" type="button" class="primary">检查分组和重复</button></div>
+      </dialog>
+      <dialog id="draft-bulk-dialog" class="draft-dialog" aria-labelledby="draft-bulk-title">
+        <div class="draft-dialog-head"><h2 id="draft-bulk-title">批量编辑</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭"><i data-lucide="x"></i></button></div>
+        <form id="draft-bulk-form">
+          <div class="draft-dialog-body">
+            <label>套用模板<select id="db-template"></select></label>
+            <div class="draft-field-pair"><label>价格<input type="number" id="db-price" step="0.01" min="0.01" max="99999999.99"></label><label>库存<input type="number" id="db-stock" min="1" max="999999999"></label></div>
+            <label>商品类目<input id="db-category" maxlength="200"></label>
+            <div class="draft-field-pair"><label>标题前缀<input id="db-prefix" maxlength="60"></label><label>标题后缀<input id="db-suffix" maxlength="60"></label></div>
+            <label>商品详情<textarea id="db-description" rows="3" maxlength="12000" placeholder="可使用 {title}、{filename}、{format}"></textarea></label>
+            <label class="draft-check"><input type="checkbox" id="db-rebuild">从中文文件名重建标题</label>
+            <label class="draft-check"><input type="checkbox" id="db-fill" checked>仅填空白（取消勾选后允许修改已有内容）</label>
+            <p class="draft-muted">未填写的字段沿用模板或原值。预览确认后才写入工作台。</p>
+            <div id="db-preview" aria-live="polite"></div>
+            <p id="db-error" class="error-note" role="alert" hidden></p>
+          </div>
+          <div class="draft-dialog-foot"><button type="button" data-draft-close>取消</button><button type="submit" id="db-submit" class="primary">预览修改</button></div>
+        </form>
+      </dialog>
       <dialog id="draft-image-dialog" class="draft-dialog draft-image-dialog" aria-label="商品大图"><div class="draft-dialog-head"><h2>商品图片</h2><button type="button" class="icon-button" data-draft-close title="关闭大图" aria-label="关闭大图"><i data-lucide="x"></i></button></div><img id="draft-large-image" alt="商品大图"></dialog>
       <dialog id="draft-preflight-dialog" class="draft-dialog" aria-labelledby="draft-preflight-title">
         <div class="draft-dialog-head"><h2 id="draft-preflight-title">推送前检查</h2><button type="button" class="icon-button" data-draft-close aria-label="关闭"><i data-lucide="x"></i></button></div>

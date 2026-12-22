@@ -17,19 +17,23 @@
   const taskViews = new Set(["download", "upload", "library", "history"]);
   const actionLabels = { run: "执行流水线", download: "下载", retry: "重新下载", upload: "上传", "cloud-delete": "删除云端文件", "channel-scan": "获取频道消息", "telegram-channels-scan": "获取账号频道", "channel-download": "下载选中消息", "channel-cover": "加载高清图", "names/generate": "生成中文名称", "names/apply": "应用中文名称", "browser-check": "检查浏览器", "telegram-api-login": "Telegram API 登录", "quark-login": "夸克网页登录", "quark-cli-login": "夸克 CLI 登录", "quark-cli-check": "检查夸克 CLI", "quark-api-check": "检查夸克 API" };
   const pageActions = {
-    drafts: ["drafts/publish", "qianniu/login"],
+    drafts: ["drafts/publish", "drafts/renew", "qianniu/login", "qianniu/categories", "qianniu/products", "qianniu/product-template"],
     messages: ["channel-scan", "channel-cover", "channel-download", "channel-topics-scan"],
     download: ["run", "download", "retry", "channel-download"],
     upload: ["run", "upload"],
     library: ["upload", "cloud-delete", "names/generate", "names/apply"],
     channels: ["telegram-channels-scan", "channel-topics-scan"],
-    settings: ["browser-check", "telegram-api-login", "quark-login", "quark-cli-login", "quark-cli-check", "quark-api-check", "qianniu/login"]
+    settings: ["browser-check", "telegram-api-login", "quark-login", "quark-cli-login", "quark-cli-check", "quark-api-check", "qianniu/login", "qianniu/categories", "qianniu/products", "qianniu/product-template"]
   };
   const numberFields = ["quark_share_expire_days", "recent_message_limit", "channel_message_limit", "download_start_timeout_seconds", "download_transfer_timeout_seconds", "download_workers", "download_file_concurrency", "quark_cli_timeout_seconds", "quark_api_file_concurrency", "quark_api_timeout_seconds"];
   numberFields.push("source_topic_id");
   actionLabels["channel-topics-scan"] = "获取群组话题";
   actionLabels["drafts/publish"] = "保存千牛商品";
+  actionLabels["drafts/renew"] = "更新商品交付链接";
   actionLabels["qianniu/login"] = "千牛登录";
+  actionLabels["qianniu/categories"] = "读取淘宝类目";
+  actionLabels["qianniu/products"] = "读取店铺商品";
+  actionLabels["qianniu/product-template"] = "核对模板商品";
   const booleanFields = ["quark_headless", "exclude_forwarded_posts", "auto_upload_after_download"];
   const plainFields = ["source_channel_url", "telegram_api_proxy_url", "telegram_api_dc2_server", "inbox_dir", "browser_executable_path", "archive_test_executable_path", "upload_provider", "quark_folder_url", "quark_cli_mode", "quark_cli_executable_path", "quark_cli_wsl_distribution", "quark_cli_node_command", "quark_cli_script_path", "quark_cli_parent_fid", "quark_api_parent_fid", "rename_translation_provider", "rename_glossary"];
   plainFields.push("telegram_download_engine");
@@ -48,7 +52,7 @@
     dirtyFields: new Set(), get configDirty() { return this.dirtyFields.size > 0; },
     formRevision: 0, pending: false, logs: null, workbenchOK: false,
     lastSync: null, scroll: {}, browserRefreshPending: false, returnFocus: null, quarkLoginSavedAt: "",
-    quarkLoginStarting: false, quarkLoginError: "",
+    quarkLoginStarting: false, quarkLoginError: "", quarkRevision: 0,
     catalog: null, catalogRows: new Map(), catalogSelection: new Set(), scanRequested: false,
     catalogMode: "grid", resourceId: null, resourceReturnFocus: null, channelViews: new Map(),
     catalogGroups: new Map(), catalogModels: new Map(), resourceSelection: new Set(), resourceVersionRows: new Map(),
@@ -132,6 +136,18 @@
     '<select id="channel-group-mode" aria-label="资源分组"><option value="model">按模型合并</option><option value="file">逐个文件</option></select>');
   if (!$("resource-versions-section")) $("resource-badges").insertAdjacentHTML("afterend",
     '<section id="resource-versions-section" class="resource-detail-section" hidden><h4>版本与下载文件</h4><p class="model-download-note">选择需要的版本；分卷需全部下载。下方状态以每个原文件为准。</p><div id="resource-versions"></div><p id="resource-version-summary" role="status"></p></section>');
+  $("channel-transfer-filter").add(new Option("分包待核对", "review"));
+  $("resource-versions-section").insertAdjacentHTML("beforebegin", `
+    <section id="resource-review" class="resource-detail-section" hidden>
+      <h4 id="review-title"></h4><p id="review-reason"></p>
+      <div id="review-files"></div>
+      <div class="review-actions">
+        <button type="button" data-review="together">确认为同一组</button>
+        <button type="button" data-review="separate">标为独立文件</button>
+        <button type="button" data-review="auto">恢复自动识别</button>
+      </div>
+      <small id="review-help"></small>
+    </section>`);
   if (!$("resource-action-error")) document.querySelector(".resource-detail-actions").insertAdjacentHTML("beforebegin",
     '<p id="resource-action-error" class="error-note" role="alert" hidden></p>');
   if (!$("channel-catalog-pane")) $("channel-selected-count").after($("channel-scan-status"));
@@ -788,7 +804,8 @@
       if (query && ![message.filename, message.text, message.message_id]
         .some((value) => String(value ?? "").toLocaleLowerCase().includes(query))) return false;
       const transfer = catalogTransfer(message);
-      return filter === "all" || filter === "new" && !transfer.downloaded && !transfer.uploaded
+      return filter === "all" || filter === "review" && needsPartReview(message)
+        || filter === "new" && !transfer.downloaded && !transfer.uploaded
         || filter === "downloaded" && Boolean(transfer.downloaded)
         || filter === "transferred" && Boolean(transfer.uploaded);
     });
@@ -836,7 +853,28 @@
   function seriesLabel(message) {
     if (!message?.series) return "";
     const total = Number(message.series_total || 1);
-    return `${message.series_name || "分卷系列"} · ${total} 个分卷`;
+    return `${message.series_name || "分卷系列"} · 已缓存 ${total} 个分卷`;
+  }
+
+  const partLabels = { candidate: "疑似分包", missing: "分卷不齐", first_only: "仅见首卷", check_tail: "核对尾卷", conflict: "卷号冲突" };
+  const needsPartReview = (message) => Boolean(partLabels[message.model_part_state]);
+  const isBundle = (message) => ["candidate", "confirmed"].includes(message.model_part_state);
+
+  function partNotice(file) {
+    switch (file.model_part_state) {
+      case "conflict": return "卷号重复或总数冲突，已分开列出，请核对原消息";
+      case "missing": {
+        const absent = file.model_part_missing || [];
+        const total = file.model_part_total;
+        return `分卷不齐${total ? `（共 ${total} 卷）` : ""}：缺第 ${absent.join("、")}${absent.length === 8 ? " 等" : ""} 卷，请读取更多消息核对`;
+      }
+      case "first_only": return "仅见首卷，总卷数未知，请核对原消息";
+      case "check_tail": return "编号连续，但每卷都一样大。总卷数未知，请核对是否还有尾卷";
+      case "numbered": return `共 ${file.model_part_total} 卷，缓存编号已齐，文件完整性以下载校验为准`;
+      case "confirmed": return "已手动确认同组，文件按消息顺序列出，未推断卷号";
+      case "separate": return "已手动标为独立文件";
+      default: return file.model_part_index != null ? "分卷需全部下载；总卷数未知，请核对原消息" : "";
+    }
   }
 
   function modelGroupLabel(message) {
@@ -876,7 +914,7 @@
   }
 
   function downloadGroupKey(message) {
-    if (message.model_variant_key && message.model_part_index != null) {
+    if (message.model_variant_key && (message.model_part_index != null || message.model_part_state === "confirmed")) {
       return JSON.stringify([message.model_group_key, message.model_variant_key]);
     }
     if (!message.model_variant_key && message.series && message.series_key && message.series_index != null) {
@@ -992,7 +1030,12 @@
     body.querySelector(".resource-file-format").textContent = `${versions.length} 个版本`;
     body.querySelector(".model-file-count").textContent = `${members.length} 个文件`;
     body.querySelector(".model-total-size").textContent = `${bytes(members.reduce((sum, item) => sum + (item.size || 0), 0))}${members.some((item) => !item.size) ? "+" : ""}`;
-    body.querySelector(".resource-variant").textContent = [...new Set(members.map((item) => item.model_variant || "标准版"))].join(" / ") + (members.some((item) => item.model_part_index != null) ? " · 含分卷" : "");
+    const warning = members.find(needsPartReview);
+    const label = warning ? partLabels[warning.model_part_state] : message.model_part_state === "confirmed" ? "已确认分包"
+      : members.some((item) => item.model_batch) ? "多批次发布" : members.some((item) => item.model_part_index != null) ? "含分卷" : "";
+    const variant = body.querySelector(".resource-variant");
+    variant.textContent = [label, ...new Set(members.map((item) => item.model_variant || "标准版"))].filter(Boolean).join(" · ");
+    variant.classList.toggle("review-warning", Boolean(warning));
     body.querySelector(".model-filter-note").hidden = matches.length === members.length;
     body.querySelector(".model-filter-note").textContent = `当前筛选匹配 ${matches.length} 个文件`;
     html(body.querySelector(".channel-message-badges"), badges);
@@ -1023,7 +1066,8 @@
     const transfers = (state.catalog?.messages || []).map(catalogTransfer);
     const counts = { all: transfers.length, new: transfers.filter((item) => !item.downloaded && !item.uploaded).length,
       downloaded: transfers.filter((item) => item.downloaded).length, transferred: transfers.filter((item) => item.uploaded).length };
-    html($("channel-status-tabs"), Object.entries({ all: "全部资源", new: "未下载", downloaded: "已下载", transferred: "已转存" }).map(([key, label]) =>
+    counts.review = (state.catalog?.messages || []).filter(needsPartReview).length;
+    html($("channel-status-tabs"), Object.entries({ all: "全部资源", new: "未下载", downloaded: "已下载", transferred: "已转存", review: "分包待核对" }).map(([key, label]) =>
       `<button type="button" data-catalog-filter="${key}" aria-pressed="${$("channel-transfer-filter").value === key}">${label}<span>${counts[key]}</span></button>`).join(""));
     text("channel-visible-count", $("channel-group-mode").value === "model" ? `${groups.length} 个模型 · ${rows.length} 个文件` : `${rows.length} 个文件`);
     text("channel-sort-label", ({ latest: "按发布时间排列", size: "按文件大小排列", name: "按名称排列" })[$("channel-sort").value]);
@@ -1099,7 +1143,8 @@
             <div class="channel-message-meta"><b class="resource-file-format">${format}</b><span>${escape(bytes(message.size))}</span><span class="resource-message-id" title="文件消息 ID">#${id}</span></div>
             ${message.model_group ? `<span class="resource-model-group" title="${escape(modelGroupLabel(message))}">${escape(modelGroupLabel(message))}</span>` : ""}
             ${message.model_group && message.model_variant !== "标准版" ? `<span class="resource-variant">${escape(message.model_variant)}</span>` : ""}
-            ${!message.model_group && message.series ? `<span class="resource-series" title="${escape(seriesLabel(message))}">${escape(seriesLabel(message))}</span>` : ""}
+            ${needsPartReview(message) ? `<button type="button" class="text-button review-warning" data-channel-action="inspect">${partLabels[message.model_part_state]} · 查看</button>`
+              : !message.model_group && message.series ? `<span class="resource-series" title="${escape(seriesLabel(message))}">${escape(seriesLabel(message))}</span>` : ""}
           </div>
           <div class="channel-message-operation">
             <div class="channel-message-badges">${catalogBadges(message)}</div>
@@ -1143,6 +1188,46 @@
     state.resourceReturnFocus = null;
   }
 
+  function renderPartReview(message) {
+    const section = $("resource-review");
+    const key = message.model_review_key;
+    section.hidden = !key;
+    if (!key) return;
+    const stateName = message.model_part_state;
+    const pending = stateName === "candidate";
+    const decided = stateName === "separate" || stateName === "confirmed";
+    const files = state.catalog.messages.filter((item) => item.model_review_key === key)
+      .sort((a, b) => a.message_id - b.message_id);
+    const reasons = {
+      smaller_tail: "文件同名且连续发布，前面的文件大小固定，最后一个较小。",
+      same_size: "同名大文件连续发布且大小相同，可能还有后续分包，也可能是重复发布。",
+      sequence: "同格式的文件在短时间内连续编号，也可能是不同模型或章节。",
+      numbered: "文件名带分卷编号。如果这些是独立模型，可以取消关联。"
+    };
+    text("review-title", `${pending ? "疑似分包" : stateName === "separate" ? "已标为独立文件" : stateName === "confirmed" ? "已确认同组" : "按卷号关联"} · ${files.length} 个文件`);
+    text("review-reason", reasons[message.model_review_reason] || "");
+    const list = $("review-files");
+    list.hidden = !pending;
+    if (pending) {
+      if (list.dataset.group !== key) {
+        list.dataset.group = key;
+        list.innerHTML = files.map((item) => `<button type="button" data-review-file="${item.message_id}">
+          <span>${escape(item.filename)}</span><small>#${item.message_id} · ${escape(bytes(item.size))} · ${escape(updated(item.date))}</small></button>`).join("");
+      }
+      for (const button of list.children) button.setAttribute("aria-pressed", String(Number(button.dataset.reviewFile) === message.message_id));
+    }
+    for (const button of section.querySelectorAll("[data-review]")) {
+      button.hidden = button.dataset.review === "auto" ? !decided : button.dataset.review === "together" ? !pending : decided;
+      button.disabled = state.pending || isBusy();
+    }
+    text("review-help", isBusy() ? "当前任务结束后可修改判断。" : pending
+      ? "点击文件对照封面和原消息。确认后可一起下载，判断仅保存在本机。"
+      : "判断仅保存在本机，不改动原文件。");
+    if (isBundle(message) || message.model_part_index != null) {
+      $("review-help").append(" 分包只下载，核对后请手动上传。");
+    }
+  }
+
   function renderResourceInspector() {
     const message = state.catalog?.messages.find((row) => row.message_id === state.resourceId);
     if (!message) { closeResourceInspector(false); return; }
@@ -1161,6 +1246,7 @@
     $("resource-picture").disabled = $("resource-zoom").disabled = !canPreview;
     text("resource-picture-status", picture.full_cover_url ? "已缓存大图" : picture.cover_url ? "预览图片" : picture.cover_status === "pending" ? "图片加载中" : picture.cover_error || "暂无配图");
     text("resource-title", grouped ? message.model_group_name : resourceName(message));
+    renderPartReview(message);
     renderModelVersions(members);
     html($("resource-badges"), catalogBadges(message));
     text("resource-filename", message.filename);
@@ -1212,19 +1298,16 @@
         state.resourceVersionRows.set(id, row); icons(row);
       }
       if ($("resource-versions").children[index] !== row) $("resource-versions").insertBefore(row, $("resource-versions").children[index] || null);
-      row.querySelector("strong").textContent = `${first.model_variant || "标准版"} · ${/\.zip$/i.test(first.filename) ? "ZIP" : "RAR"}`;
+      row.querySelector("strong").textContent = `${first.model_variant || "标准版"} · ${/\.zip$/i.test(first.filename) ? "ZIP" : "RAR"}${first.model_batch ? ` · 批次 #${first.model_batch}` : ""}`;
       const available = files.filter(locallyDownloadableMessage);
       const check = row.querySelector("input");
       check.checked = available.length > 0 && available.every((item) => state.resourceSelection.has(item.message_id));
       check.indeterminate = !check.checked && available.some((item) => state.resourceSelection.has(item.message_id));
       check.disabled = !available.length || state.pending;
       row.querySelector("[data-model-action]").disabled = !canAct || !available.length;
-      const parts = files.filter((item) => item.model_part_index != null);
-      const indices = new Set(parts.map((item) => item.model_part_index));
-      const max = Math.max(0, ...indices);
-      const gaps = parts.length && (!indices.has(1) || indices.size < max);
       const note = row.querySelector(".model-version-note");
-      note.textContent = `${files.length} 个文件 · ${bytes(files.reduce((sum, item) => sum + (item.size || 0), 0))}${files.some((item) => !item.size) ? "+" : ""}${parts.length ? gaps ? " · 当前缓存分卷不齐，请读取更早消息核对" : " · 分卷需全部下载；总卷数请核对原消息" : ""}`;
+      note.classList.toggle("review-warning", needsPartReview(first));
+      note.textContent = [`${files.length} 个文件`, `${bytes(files.reduce((sum, item) => sum + (item.size || 0), 0))}${files.some((item) => !item.size) ? "+" : ""}`, partNotice(first)].filter(Boolean).join(" · ");
       const container = row.querySelector(".model-version-files");
       const fileIds = new Set(files.map((item) => String(item.message_id)));
       for (const child of [...container.children]) if (!fileIds.has(child.dataset.messageId)) child.remove();
@@ -1597,7 +1680,7 @@
     $("channel-add-section").disabled = channelDirectoryBusy();
     $("destination").hidden = state.view !== "upload";
     $("download-settings").hidden = state.view !== "download";
-    for (const id of ["save-config", "telegram-login", "quark-login", "quark-api-login", "quark-cli-login", "quark-cli-check", "quark-api-check", "browser-check"]) $(id).disabled = isBusy() || !state.configLoaded;
+    for (const id of ["save-config", "telegram-login", "quark-login", "quark-api-login", "quark-logout", "quark-cli-login", "quark-cli-check", "quark-api-check", "browser-check"]) $(id).disabled = isBusy() || !state.configLoaded;
     $("telegram-login").disabled = state.pending || !state.configLoaded || !state.workbenchOK || Boolean(state.data?.running);
     $("quark-api-check").hidden = $("upload_provider").value !== "quark_api";
     $("quark-folder-browse").disabled = !state.configLoaded;
@@ -1854,9 +1937,11 @@
 
   async function refreshWorkbench() {
     if (workbenchRequest) return workbenchRequest;
+    const quarkRevision = state.quarkRevision;
     workbenchRequest = (async () => {
       try {
         const data = await request("/api/workbench");
+        if (quarkRevision !== state.quarkRevision) return;
         if (!Array.isArray(data.tasks) || typeof data.running !== "boolean") throw new Error("/api/workbench：缺少有效 tasks 或 running 字段");
         const tasks = new Map();
         for (const task of data.tasks) {
@@ -2015,7 +2100,7 @@
     const required = new Set(["recent_message_limit", "channel_message_limit", "download_start_timeout_seconds", "download_transfer_timeout_seconds", "download_workers", "download_file_concurrency", "inbox_dir"]);
     if (!state.apiIdConfigured) required.add("telegram_api_id");
     if (!state.apiConfigured) required.add("telegram_api_hash");
-    if (quark) required.add("browser_executable_path");
+    if (quark && !$("browser-choice")?.value) required.add("browser_executable_path");
     if (quarkAPI) {
       required.add("quark_api_parent_fid");
     }
@@ -2040,12 +2125,14 @@
       $(id).required = required.has(id);
       $(id).setAttribute("aria-required", String(required.has(id)));
     }
-    $("browser-path-field").hidden = !quark && !quarkAPI;
-    $("browser-info").parentElement.hidden = !quark && !quarkAPI;
-    $("browser-check").hidden = !quark && !quarkAPI;
+    updateBrowserInfoVisibility();
     $("quark-fields").hidden = !quark;
     $("quark-cli-fields").hidden = !quarkCLI;
     $("quark-api-fields").hidden = !quarkAPI;
+    $("quark-account").hidden = !quarkAPI && !quark;
+    $("quark-api-login").hidden = !quarkAPI;
+    $("quark-api-login-status").hidden = !quarkAPI;
+    $("quark-web-hint").hidden = !quark;
     $("quark-api-check").hidden = !quarkAPI;
     text("quark-cookie-status", state.quarkConfigured ? "已保存" : "未配置");
     $("quark_api_folder_path").placeholder = $("quark_api_parent_fid").value === "0" ? "根目录" : "未记录目录名称";
@@ -2128,15 +2215,73 @@
     if (!state.configLoaded) return;
     const cookie = $("quark_cookie").value.trim();
     if ((!cookie || cookie === savedHashMask) && !state.quarkConfigured) {
-      failField("quark_cookie", "请先填写夸克 Cookie"); return;
+      failField("quark_cookie", "请先扫码登录夸克或填写 Cookie"); return;
     }
     quarkFolders.cookie = cookie && cookie !== savedHashMask ? cookie : "";
     $("quark-folder-dialog").showModal();
     void loadQuarkFolders([{ fid: "0", name: "根目录" }]);
   }
 
+  function browserPath() {
+    return $("browser-choice")?.value || $("browser_executable_path").value.trim();
+  }
+
+  function browserEdited() {
+    return state.dirtyFields.has("browser-choice") || state.dirtyFields.has("browser_executable_path");
+  }
+
+  function updateBrowserInfoVisibility() {
+    const info = $("browser-info");
+    info.parentElement.hidden = $("upload_provider").value !== "quark_browser"
+      || !info.textContent || browserPath() !== info.dataset.path;
+  }
+
+  function clearBrowserError() {
+    const field = $("browser_executable_path");
+    if (field.hasAttribute("aria-invalid") && browserPath()) {
+      field.removeAttribute("aria-invalid");
+      field.classList.remove("field-error");
+      $("form-error").hidden = true;
+      state.quarkLoginError = "";
+    }
+  }
+
+  function updateBrowserChoice() {
+    const choice = $("browser-choice");
+    $("browser-custom").hidden = Boolean(choice.value);
+    clearBrowserError();
+    const version = choice.selectedOptions[0]?.dataset.version;
+    text("browser-hint", choice.value ? [version, choice.value].filter(Boolean).join(" · ") : (choice.options.length > 1
+      ? "可指定其他 Chromium 内核浏览器的主程序。"
+      : "未检测到 Chrome、Edge 或 Chromium。可手动填写路径，或安装后重新检测。"));
+  }
+
+  function loadBrowserChoices(config, preserveSelection = false) {
+    const choice = $("browser-choice");
+    if (!choice) return; // A running service may still serve the previous HTML.
+    const custom = $("browser_executable_path");
+    const path = preserveSelection ? choice.value : config.browser_executable_path || "";
+    const key = (value) => value.trim().replace(/^"|"$/g, "").replaceAll("/", "\\").toLowerCase();
+    const options = config.browser_options || [];
+    choice.replaceChildren();
+    for (const { name, path, version } of options) {
+      const duplicate = options.some((item) => item.name === name && item.path !== path);
+      const option = new Option(duplicate ? `${name} · ${version}` : name, path);
+      option.dataset.version = version || "";
+      option.title = path;
+      choice.add(option);
+    }
+    choice.add(new Option("自定义路径", ""));
+    const match = options.find((item) => key(item.path) === key(path));
+    choice.value = match?.path ?? (!path && !preserveSelection ? options[0]?.path || "" : "");
+    if (!preserveSelection || (path && !choice.value)) custom.value = choice.value ? "" : path;
+    updateBrowserChoice();
+  }
+
   function showBrowser(config) {
-    text("browser-info", redact(config.browser_profile_error || [config.browser_version ? `版本 ${config.browser_version}` : "版本未提供", config.browser_profile_status, config.browser_profile_dir].filter(Boolean).join(" | ")));
+    $("browser-info").dataset.path = config.browser_executable_path || "";
+    text("browser-info", redact(config.browser_profile_error || [config.browser_version, config.browser_profile_status, config.browser_profile_dir].filter(Boolean).join(" | ")));
+    updateBrowserInfoVisibility();
   }
 
   function tdlibLoginBlocker() {
@@ -2250,9 +2395,11 @@
   async function loadConfig({ preserveForm = false } = {}) {
     if (configRequest) return configRequest;
     const revision = state.formRevision;
+    const quarkRevision = state.quarkRevision;
     configRequest = (async () => {
       try {
         const config = await request("/api/config");
+        if (quarkRevision !== state.quarkRevision) return false;
         if (config.telegram_access_mode !== "api" || !["local", "quark_browser", "quark_cli", "quark_api"].includes(config.upload_provider)) throw new Error("/api/config：缺少有效获取方式或上传方式");
         state.quarkConfigured = config.quark_cookie_configured === true;
         state.dataTokenConfigured = config.data_server_token_configured === true;
@@ -2274,6 +2421,7 @@
             if (value !== undefined) input.value = String(value ?? "");
           }
           for (const id of booleanFields) $(id).checked = state.config[id] === true;
+          loadBrowserChoices(config);
           $("telegram_api_id").value = Number.isInteger(config.telegram_api_id) && config.telegram_api_id > 0 ? String(config.telegram_api_id) : "";
           $("telegram_api_hash").value = state.apiConfigured ? savedHashMask : "";
           $("quark_cookie").value = state.quarkConfigured ? savedHashMask : "";
@@ -2360,7 +2508,7 @@
       const value = Number($(id).value);
       if (!$(id).value || !Number.isInteger(value) || value < Number($(id).min) || value > Number($(id).max)) return failField(id, `请填写 ${$(id).min} 到 ${$(id).max} 的整数：${$(id).closest("label").firstChild.textContent.trim()}`);
     }
-    if ((quark || ["browser", "quark", "quark-api-login"].includes(purpose)) && !$("browser_executable_path").value.trim()) return failField("browser_executable_path", "请填写浏览器程序路径");
+    if ((quark || ["browser", "quark", "quark-api-login"].includes(purpose)) && !browserPath()) return failField("browser_executable_path", "请选择浏览器或填写浏览器程序路径");
     if ((purpose === "quark-cli" || quarkCLI) && !$("quark_cli_executable_path").value.trim()) return failField("quark_cli_executable_path", "请填写夸克 CLI 执行程序或命令");
     if ((purpose === "quark-cli" || quarkCLI) && $("quark_cli_mode").value === "wsl"
         && !$("quark_cli_script_path").value.trim()
@@ -2377,13 +2525,14 @@
     const source = $("source_channel_url").value.trim();
     if ((source || purpose === "download") && !/^(?:https:\/\/t\.me\/[A-Za-z0-9_]+\/?|-100[1-9][0-9]*)$/.test(source)) return failField("source_channel_url", "请填写有效的 Telegram 频道链接或 ID");
     const folder = $("quark_folder_url").value.trim();
-    if ((folder || purpose === "quark" || (purpose === "upload" && quark)) && !externalURL(folder)) return failField("quark_folder_url", "请填写有效的夸克目标文件夹 URL");
+    if ((folder || (purpose === "upload" && quark)) && !externalURL(folder)) return failField("quark_folder_url", "请填写有效的夸克目标文件夹 URL");
     return true;
   }
 
   function values() {
     const output = { telegram_access_mode: "api", telegram_run_mode: "once", telegram_proxy_mode: "auto" };
     for (const id of plainFields) output[id] = $(id).value.trim();
+    output.browser_executable_path = browserPath();
     for (const id of numberFields) if ($(id).value) output[id] = Number($(id).value);
     for (const id of booleanFields) output[id] = $(id).checked;
     if (state.proxyProtected && !output.telegram_api_proxy_url) delete output.telegram_api_proxy_url;
@@ -2426,25 +2575,59 @@
 
   async function configuredAction(path, purpose, success, payload = {}) {
     if (isBusy() || !state.configLoaded) return;
-    if (path === "/api/download" && !state.configDirty) {
-      await mutation(async () => { await post(path, payload); notice(success); });
-      return;
-    }
-    if (!validate(purpose)) return;
+    const needsSave = state.configDirty || (path !== "/api/download" && purpose !== "browser");
+    if (purpose === "browser" && !browserPath()) return failField("browser_executable_path", "请选择浏览器或填写浏览器程序路径");
+    if (needsSave && !validate(purpose)) return;
     await mutation(async () => {
-      if (!await saveConfig()) return;
+      if (needsSave && !await saveConfig()) return;
       await post(path, payload);
       if (purpose === "browser") state.browserRefreshPending = true;
       notice(success);
     });
   }
 
+  async function logoutQuark() {
+    if (isBusy() || !state.configLoaded) return;
+    if (!window.confirm("退出本机工作台的夸克账号？\n\n将清除已保存和正在填写的夸克 Cookie，重置 API 和网页上传目录。下次登录可重新扫码换号。\n\n网盘文件、历史任务和其他设备的登录不受影响。")) return;
+    let loggedOut = false;
+    await mutation(async () => {
+      const result = await post("/api/quark-logout", { confirm: true });
+      loggedOut = true;
+      state.quarkRevision++;
+      state.formRevision++;
+      state.quarkConfigured = false;
+      state.quarkLoginSavedAt = "";
+      state.quarkLoginError = "";
+      state.data.quark_login = null;
+      const targets = { quark_api_parent_fid: "0", quark_api_folder_path: "", quark_folder_url: "" };
+      Object.assign(state.config, targets);
+      for (const [id, value] of Object.entries({ quark_cookie: "", ...targets })) {
+        $(id).value = value;
+        state.dirtyFields.delete(id);
+        if ($(id).hasAttribute("aria-invalid")) {
+          $(id).removeAttribute("aria-invalid");
+          $(id).classList.remove("field-error");
+          $("form-error").hidden = true;
+        }
+      }
+      text("config-dirty", state.configDirty ? "未保存更改" : "");
+      Object.assign(quarkFolders, { revision: quarkFolders.revision + 1, cookie: "", trail: [], items: [],
+        nextPage: null, ready: false, loading: false, error: "" });
+      renderQuarkFolders();
+      markRequired();
+      notice(result.message);
+      if (state.config.upload_provider === "quark_browser") await refreshBrowserInfo();
+    });
+    const login = $("upload_provider").value === "quark_api" ? "quark-api-login" : "quark-login";
+    $(loggedOut ? login : "quark-logout").focus({ preventScroll: true });
+  }
+
   async function startQuarkAPILogin() {
     if (isBusy() || !state.configLoaded) return;
     state.quarkLoginError = "";
-    if (!$("browser_executable_path").value.trim()) {
-      failField("browser_executable_path", "请填写浏览器程序路径");
-      state.quarkLoginError = "请填写浏览器程序路径";
+    if (!browserPath()) {
+      state.quarkLoginError = "请选择浏览器或填写浏览器程序路径";
+      failField("browser_executable_path", state.quarkLoginError);
       renderHeader();
       return;
     }
@@ -2498,9 +2681,15 @@
       goSettings("upload_provider"); return;
     }
     const label = deleteCloudLabel(task);
-    if (!window.confirm(`${label}？\n\n${task.remote_filename || task.upload_filename || task.filename}\n原上传目录 FID：${task.upload_target}\n\n云端分享链接可能失效，本地文件和任务记录将保留。`)) return;
     await mutation(async () => {
-      await post("/api/cloud-delete", { id: task.id, remote_fid: task.upload_remote_fid, confirm: true });
+      const { items } = await post("/api/drafts/associations", { id: task.id });
+      const linked = items.map((r) => `${r.shop || "未绑定店铺"} · ${r.title}${r.item_id ? `（商品 ${r.item_id}）` : ""}`).join("\n");
+      if (items.some((r) => r.protected) && !(task.cloud_delete_status === "pending" && task.cloud_delete_task_id)) {
+        throw new Error(`文件关联已保存或待确认的商品，不能删除：${linked}`);
+      }
+      if (!window.confirm(`${label}？\n\n${task.remote_filename || task.upload_filename || task.filename}\n原上传目录 FID：${task.upload_target}\n${linked ? `\n受影响的商品：\n${linked}\n` : ""}\n云端分享链接可能失效，本地文件和任务记录将保留。`)) return;
+      await post("/api/cloud-delete", { id: task.id, remote_fid: task.upload_remote_fid, confirm: true,
+        ...(items.length ? { associations: items } : {}) });
       notice("已提交云端删除核对，请等待任务结果");
     });
   }
@@ -2644,13 +2833,16 @@
     if (!canLoadChannelMedia() || !ids.length) return;
     if (state.configDirty) { setError("action", "请先保存设置，再下载频道文件。"); return; }
     if (ids.length > 40) { setError("action", "当前一次最多提交 40 个文件，请分批选择模型组。"); return; }
+    const skipped = autoUpload ? state.catalog.messages.filter((item) =>
+      ids.includes(item.message_id) && (isBundle(item) || item.model_part_index != null)).length : 0;
     const batches = [];
     for (let offset = 0; offset < ids.length; offset += 20) batches.push(ids.slice(offset, offset + 20));
     await mutation(async () => {
       for (const batch of batches) {
         await post("/api/channel-download", { ids: batch, auto_upload_after_download: autoUpload });
       }
-      notice(`已提交 ${ids.length} 个文件${autoUpload ? "下载并上传" : "仅下载"}任务`);
+      notice(skipped ? `已提交 ${ids.length} 个文件，${skipped} 个分卷或疑似分包仅下载，请整组核对后手动上传`
+        : `已提交 ${ids.length} 个文件${autoUpload ? "下载并上传" : "仅下载"}任务`);
     });
   }
 
@@ -2863,6 +3055,36 @@
     }
   });
   $("resource-close").addEventListener("click", () => closeResourceInspector());
+  $("resource-review").addEventListener("click", async (event) => {
+    const file = event.target.closest("[data-review-file]");
+    if (file) {
+      state.resourceId = Number(file.dataset.reviewFile);
+      state.resourceSelection.clear();
+      renderCatalog();
+      return;
+    }
+    const decision = event.target.closest("[data-review]")?.dataset.review;
+    const message = state.catalog?.messages.find((item) => item.message_id === state.resourceId);
+    const key = message?.model_review_key;
+    if (!decision || !key || isBusy()) return;
+    const channel = state.catalog.channel;
+    const files = state.catalog.messages.filter((item) => item.model_review_key === key);
+    await mutation(async () => {
+      const result = await post("/api/channel-parts", { channel, key, decision });
+      if (state.catalog?.channel !== channel) return;
+      for (const item of files) state.catalogSelection.delete(item.message_id);
+      if (state.resourceId === message.message_id) {
+        state.resourceSelection.clear();
+        if (decision === "together") {
+          for (const item of files.filter(locallyDownloadableMessage)) state.resourceSelection.add(item.message_id);
+        }
+      }
+      notice(result.message);
+    });
+    if (state.resourceId === message.message_id && state.catalog?.channel === channel) {
+      ($("resource-review").querySelector("[data-review]:not([hidden]):enabled") || $("resource-close")).focus({ preventScroll: true });
+    }
+  });
   for (const id of ["resource-picture", "resource-zoom"]) $(id).addEventListener("click", (event) => {
     const message = state.catalog?.messages.find((row) => row.message_id === state.resourceId);
     if (message) openChannelPreview(modelCover([message, ...modelMembers(message)]), event.currentTarget);
@@ -3057,6 +3279,33 @@
     }
   });
   $("upload_provider").addEventListener("change", markRequired);
+  $("browser-choice")?.addEventListener("change", () => {
+    updateBrowserChoice();
+    markRequired();
+  });
+  $("browser_executable_path").addEventListener("input", () => {
+    clearBrowserError();
+    updateBrowserInfoVisibility();
+  });
+  $("browser-detect")?.addEventListener("click", async () => {
+    const button = $("browser-detect");
+    const originalConfig = state.config;
+    button.disabled = true;
+    text("browser-hint", "正在识别本机浏览器…");
+    try {
+      const config = await request("/api/config");
+      if (state.config !== originalConfig) { updateBrowserChoice(); return; }
+      const edited = browserEdited();
+      loadBrowserChoices(config, edited);
+      if (!edited) state.config.browser_executable_path = config.browser_executable_path;
+      showBrowser(config);
+      markRequired();
+    } catch (error) {
+      text("browser-hint", `检测失败，请重试：${redact(error.message)}`);
+    } finally {
+      button.disabled = false;
+    }
+  });
   for (const id of ["telegram_ghelper_profile", "telegram_api_proxy_url"]) {
     $(id).addEventListener("input", () => {
       ghelperCheckRevision++;
@@ -3263,6 +3512,7 @@
   });
   $("quark-login").addEventListener("click", () => void configuredAction("/api/quark-login", "quark", "已请求打开夸克网页登录"));
   $("quark-api-login").addEventListener("click", () => void startQuarkAPILogin());
+  $("quark-logout").addEventListener("click", () => void logoutQuark());
   $("quark-cli-login").addEventListener("click", () => void configuredAction("/api/quark-cli-login", "quark-cli", "已请求打开夸克 CLI 登录"));
   $("quark-cli-check").addEventListener("click", () => void configuredAction("/api/quark-cli-check", "quark-cli", "已请求检查夸克 CLI 授权"));
   $("quark-api-check").addEventListener("click", () => void configuredAction("/api/quark-api-check", "quark-api", "已请求检查夸克 API 登录及目标目录"));
@@ -3277,7 +3527,12 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshAll(); });
 
   window.ProductDrafts?.init({
-    request, post, notice, getTasks: allTasks, isBusy, refreshWorkbench,
+    request, post, notice, copy, getTasks: allTasks, isBusy, refreshWorkbench,
+    requireSavedBrowser: () => {
+      if (browserEdited() && browserPath() !== state.config?.browser_executable_path) {
+        throw new Error("浏览器选择有变更，请先在设置中保存配置。");
+      }
+    },
     templateSaved: (value) => { if (state.config) Object.assign(state.config, value); }
   });
   icons();

@@ -9,9 +9,10 @@
 
 扫描范围：项目入口、全部业务模块、静态页面、配置模板、构建脚本、第三方声明及测试目录。扫描前共有 64 个文件，其中 51 个 Python 文件；包含 22 个 `test_*.py` 模块、6 个 `check_*.py` 脚本。静态统计得到 330 个测试函数定义，**不是实际执行用例数或通过数**。
 
-## 当前代码基线（2026-12-18）
+## 当前代码基线（2026-12-22）
 
-- 当前交付版本为 `0.68.0`，根目录构建入口每次输出到 `outputs/desktop-build-<标识>/XianYuMaterialDesktop_v68_installer/`，后台构建名为 `XianYuMaterialPipeline_v68_sync_safety_backend`；构建脚本拒绝覆盖已有产物。
+- 当前交付版本为 `0.69.0`，根目录构建入口每次输出到 `outputs/desktop-build-<标识>/XianYuMaterialDesktop_v69_installer/`，后台构建名为 `XianYuMaterialPipeline_v69_product_workflow_backend`；构建脚本拒绝覆盖已有产物。
+- 本版新增分包核对、多版本统一分享、店铺模板、批量编辑与淘宝仓库推送、按商品 ID 交付。多版本明细、模板库及分享期限由原电脑管理，旧同步协议只传商品基础记录。
 - 频道目录读取失败或包含无效记录时会保留原文件并标记存储降级；云端同步只提交已读记录，不生成频道/话题删除标记。成功的完整扫描或显式频道删除会恢复删除语义。
 - 云端同步收集本地头像、消息封面和任务图片时区分“本轮未读取”与“明确无图片”，缓存读失败不会覆盖远端资产；图片摘要流式计算且本地摘要缓存有上限，头像与同步图片采用临时文件、`fsync` 和原子替换。
 - 服务端图片按摘要去重并随业务记录引用；当前没有自动删除无主图片的后台回收任务，生产环境仍需通过备份和容量监控管理长期孤立资产。
@@ -20,7 +21,7 @@
 - 云端认证失败会暂停自动重试，网络或服务端异常使用有上限的指数退避；修正地址、密码或重新启用同步时会唤醒重试。
 - Windows 桌面测试使用显式测试文件列表，避免 PowerShell/Node 对 `tests/*.test.cjs` 通配符的兼容问题。
 
-本文依据仓库代码整理，未连接 Telegram、夸克或翻译服务，未进行账号操作、下载、上传或发布；本次 v0.68.0 已完成 Python 与 Node 回归测试、分发白名单检查和安装版验收，但不能替代真实账号验收。安装包未包含实际配置、账号 session、Cookie、浏览器 profile 或同步密码。现有 README 含多个历史版本说明，发生冲突时应核对当前实现和测试。
+本版验证范围见 [v0.69.0 发布说明](docs/release-v0.69.0.md)。离线测试不能替代真实账号验收。安装包禁止包含实际配置、账号 session、Cookie、浏览器 profile 或同步密码。本文含多个历史版本说明，发生冲突时应核对当前实现和测试。
 
 ### 软件简介（当前源码）
 
@@ -29,7 +30,72 @@
 应用描述共用 `desktop/package.json` 的 `description`。功能变更时同步核对根目录和桌面版 README
 的开头介绍，区分本地商品草稿、千牛草稿箱、淘宝仓库与人工上架。
 
+### 工作台浏览器识别（当前源码）
+
+`browser_profiles.detect_browsers()` 只读查询 Windows 当前用户和系统的 App Paths 注册表项及常见
+安装目录，复用路径校验和 EXE 版本读取，按 Google Chrome、Microsoft Edge、Chromium 排序并去重。
+识别过程不启动浏览器。`GET /api/config` 附加只读的 `browser_options`（`name`、`path`、`version`），
+`browser_executable_path` 返回本次生效的路径。现有非空配置优先，失效时保留供用户修正，避免切换登录目录。
+两个配置模板继续用空字符串，不写入开发机路径。工作台在浏览器操作开始前解析空路径，
+夸克登录、网页上传、浏览器检查和千牛共用这一选择；不在任务轮询中探测。读取和重新检测不写配置，
+保存表单时仍只写 `browser_executable_path`，不保存候选列表。未识别到浏览器时支持手动输入，
+仅需 Telegram API 或已有 Cookie 的夸克 API 操作不依赖浏览器。命令行独立入口仍使用配置中的路径。
+`launch_browser_context` 不再传入 `--enable-logging` / `--log-file`，避免 Windows 下 Chrome 109
+为多个进程分别创建控制台；版本、目录、启动失败及断开事件仍写入程序运行日志。
+
+### 夸克退出和换号（当前源码）
+
+“设置 → 上传与存储”中 API 和网页模式共用退出入口。`POST /api/quark-logout` 只接受
+`{"confirm":true}`，沿用同源校验和配置控制锁，任务、登录或桌面退出期间拒绝修改。
+显式退出在一次配置替换中清空 `quark_cookie`、`quark_api_folder_path`、`quark_folder_url`，
+将 `quark_api_parent_fid` 设为 `0`，并将 `quark_browser_profile` 切到同级的新专用路径。
+这样重启或切换浏览器都不会复用旧会话。旧目录留在本机，不删除可能由其他配置引用的目录，
+不撤销服务端登录、独立 CLI 授权，也不改历史上传任务与补链目标。普通配置保存仍忽略空 Cookie。
+网页模式未填目录时只允许登录打开夸克网盘首页，上传仍要求有效目标地址。
+前端退出时清空目录选择缓存并忽略旧轮询响应；保留其他未保存项。`test_quark_login.py` 可用
+`BROWSER_TEST_PATH` 在临时环境验证 Cookie 与网页存储隔离；界面验收见 `README_TEST.md`。
+
+离线回归见 `tests/test_browser_profiles.py`、`tests/test_quark_login.py` 和 `tests/check_quark_login_ui.py`。
+
+### 商品整理与交付（2026-12-22）
+
+- `product_delivery.py` 按原任务 ID、文件名、上传方式、原目录、FID、大小和可用哈希核对来源。`product_drafts.py` 为本机记录保存 `members`，单文件历史草稿兼容原 `task_id`；单件优先读取任务当前链接，补链、改名、更新分享同步原绑定草稿。组合使用专属分享，不使用第一个文件的链接。`delivery` 在列表、推送检查、复制和 ZIP 导出时重新推导，已过期、来源移除/变化、删除待确认或未取得统一分享时不输出 URL，`delivery.txt` 仅写原因。
+- `share_created_at`、`share_expire_days` 记录实际生成时的策略，未知、旧记录和 CLI 期限不推定为永久。`normal/expiring/expired/invalid/unknown` 分别表示期限内、剩余不超过 3 天、过期、来源异常、待核对。按本机记录推算，不探测公网链接是否被撤销。`GET /api/drafts` 另返回 `versions`、`templates` 和当前 `share_days`。远端商品只读；成员明细、有效期、模板与发布位置绑定保留本地，不向旧版数据协议加字段。跨设备仅能依据同步的主任务和主 FID 判断关联。
+- `product_workflow.py` 编排 `POST /api/drafts/review` 与 `/create`。`ids` 1–100 条，`mode=group` 只合并同频道/话题、不同版本、原夸克 API 绑定完整的普通文件，`separate` 为历史接口默认值。复用 `ChannelCatalog.model_index()` 与分包核对决定，不跨话题合并，不把分卷当成不同版本。查重按店铺比对任务、来源消息、文件哈希、FID、模型和版本，并显示已知淘宝商品 ID。自动整理按本次成功上传的文件分组；疑似重复及分包留给人工检查。
+- 界面确认时整批提交 `shop` 和 `choices`，重算分组、核对模板修订、跳过未勾选项。可比哈希重复时不合并。新建组合商品时若所有成员均有明确格式标签，`product_format()` 去重生成 `format` 并展开详情中的 `{format}`；手工编辑、历史草稿和已提交商品的公开字段不自动改写。
+- `POST /api/drafts/delivery` 按 `id/revision` 复制，`/renew` 在后台互斥任务中核对原文件，支持 `append` 追加同模型其他版本。`QuarkAPIStorageAdapter.share_verified()` 逐个核对原目录和 FID 后一次提交 `fid_list`，不搬动或重新上传；成功回执后再替换交付。追加不更改已保存商品的公开资料或提交状态。`POST /api/drafts/associations` 按任务或任一成员 FID 返回关联资料；存在关联时 `/api/cloud-delete` 必须带回已确认的 `associations`，已保存、保存中或待核对时拒绝删除。原删除任务回执仅复查，丢失任务 ID 也不能重发删除。
+- `product_templates.py` 在 `.product-drafts/templates.json` 以锁和临时文件替换管理店铺模板。`POST /api/drafts/templates` 新增/更新/删除模板，只保存默认资料、标题前后缀、推荐条件和发布位置，不复制登录或自动提交开关。`/bulk` 最多 100 件，`fill=true` 只补空白，首次返回变更和 `preview` 摘要；确认时重新校验每条修订、只读状态和变更摘要后一次写入。套用的复制来源须与当前发布位置匹配。仓库类目按本次进程中核实的店铺与复制地址预检，实际提交仍检查页面。
+- 手动和自动保存共用 `MAX_BATCH=20`；自动保存按上传请求顺序分批，取消、登录异常或回执不明确中止后续批次。页面交互见 `static/product-drafts.js`，验证见 `tests/test_product_workflow.py`、`tests/test_quark_api.py` 和 `tests/check_product_drafts_ui.py`。
+
 ### 千牛商品保存回执（当前源码）
+
+`GET /api/drafts` 的 `template_issues` 与 `validate_adapter` 共用链接和控件检查，不启动浏览器。
+界面按实际目标店铺、模板和表单显示下一步；工作台本地保存不要求完整模板。远端草稿归入
+“其他设备”且只读。`qianniu_shop` 检测结果超过 15 分钟显示 `expired`，隐藏票据和候选；
+确认接口同时校验时效、票据、候选和原店铺。确认或保存含店铺的模板返回 `bound_drafts`，
+仅补绑本机符合条件的未绑定记录，保持原 ID、人工编辑和修订保护。若当前未绑定草稿有修改，
+前端先保存再绑定。旧草稿空类目须显式采用模板类目，不随轮询批量改写。
+
+仓库模板的“从店铺选择商品”调用 `POST /api/qianniu/products`（`shop`、`page`）；确认店铺且
+仓库复制链接为空时自动打开。`qianniu_products.py` 复用专用浏览器及 `ShopDetector`，核对登录店铺，
+按页读取卖家商品管理的可见行，拒绝冲突 ID，去重后只公开标题和 ID。请求每页 20 条、页码
+1–500，搜索仅筛选当前页。`GET /api/drafts` 的 `qianniu_products` 返回 `task_id`、`stage`
+（`reading/waiting/ready/expired/failed/cancelled`）、店铺、页码、`items` 和 `has_more` 或错误。
+每次只保留一页内存候选，15 分钟过期；重新登录、确认或更换店铺清空候选。
+
+`POST /api/qianniu/product-template` 接收 `shop`、列表 `task_id`、`item_id`，仅核对当前有效候选。
+后端构造淘宝 v2 复制页地址，临时使用仓库模式调用 `read_categories`。两次操作分别返回任务 ID，
+复用后台互斥和按任务停止机制。核对结果共用 `qianniu_categories`，另附列表任务 `source`、
+`item_id`，核对通过后返回 `url` 和唯一类目。前端校验弹窗、表单快照、列表和核对任务后才允许
+“使用此模板”，只回填链接、类目，仍需显式保存。无法识别商品管理页面时保留手动粘贴入口。
+
+`POST /api/qianniu/categories` 接收 `target`、`shop`、`url` 和 `selectors`（仅 `shop`、`category`），
+只对本次读取生效，复用千牛浏览器、任务互斥和停止机制。返回 `task_id`；`GET /api/drafts` 的
+`qianniu_categories` 提供本次任务阶段 `reading/ready/failed/cancelled`、`items` 和失败说明。
+`QianniuDraftAdapter.read_categories` 核对页面店铺；仓库复用复制链接、模板商品 ID 与
+`#sell-field-category` 唯一路径校验，自定义草稿箱读取标准 `select` 的可选标签。
+不填表、不提交、不保存配置。前端按任务、草稿、店铺和页面参数隔离结果，手动选择“填入”
+后才更新表单。读取范围仅限当前页面，真实保存仍按原流程重新检查店铺与类目。
 
 `qianniu_browser.py` 的 `draft` 模式只接受点击后新出现、整段文字明确表示草稿保存成功的提示，
 不凭“草稿”和“成功”两个关键词判定。明确失败或超时未确认时抛出 `QianniuSavePending`，
@@ -46,7 +112,7 @@
 提交前先持久化 `warehouse_candidate_id`，只接受对应请求与新商品 ID 匹配的成功回执。
 已确认商品 ID 由 `remote_url` 中的编辑链接解析，兼容旧记录及同步协议，附加在草稿列表输出
 `warehouse_item_id`。`save_target`、`template_item_id`、候选 ID 及 `manual_retry` 是本机操作信息，
-不向旧服务端增加同步字段。单规格商品仍按一个素材一条处理，`variant` 不生成淘宝 SKU。
+不向旧服务端增加同步字段。多版本交付仍保存为一件单规格商品，`variant` 不生成淘宝 SKU。
 
 登录或账号异常、回执不确定时中止本批；已发送但结果不明、上次 `saving` 中断的记录进入 `pending`。
 `/api/drafts/confirm` 对新仓库记录要求 `item_id` 与候选 ID 一致，排除模板 ID 和已关联 ID；
@@ -367,6 +433,7 @@ flowchart TD
 | POST | `/api/quark-api-check` | 检查 API Cookie 和目标目录 |
 | POST | `/api/quark-cli-login`、`/api/quark-cli-check` | CLI 登录/检查 |
 | POST | `/api/quark-login`、`/api/browser-check` | 夸克网页登录/浏览器检查 |
+| POST | `/api/quark-logout` | 确认退出本机夸克 API 和网页会话、重置上传目标 |
 | POST | `/api/run` | 传统完整流水线 |
 | GET | `/login` | 启用认证时的登录页 |
 | POST | `/api/auth/login`、`/api/auth/logout` | 启用认证时登录 `{username, password}` / 登出 |
@@ -1117,16 +1184,17 @@ Windows 锁文件不再每次追加一个字节。保留唯一临时文件、`fs
 分为 2 个模型，模拟接口仅收到选中分卷。v0.68.0 本地安装包通过分发检查、解包版 Electron EXE
 离线验收及 `latest.yml` 大小与 SHA-512 核对。未执行系统安装、跨电脑更新、生产同步或真实账号传输。
 
-## 附录 A. 本地源码构建入口（适配 v0.68.0）
+## 附录 A. 本地源码构建入口（适配 v0.69.0）
 
 新增 `build_desktop.cmd`，双击后调用同目录 `build_desktop.ps1`，转发参数、保留
 成功/失败退出码并停留终端显示结果。从其他工作目录启动也使用项目根路径。
+构建脚本显式按 UTF-8 读取 `desktop/package.json`，避免 Windows PowerShell 按系统编码误读中文简介。
 构建前检查 Node.js 22.12+、npm、Python 3.11+ 的 `.venv` 及关键构建依赖；
 依赖准备方式仍为安装 `requirements.txt`，不自动修改账号配置或创建新的 Python 环境。
 
 桌面构建默认每次按当前已保存源码（含未提交改动）重建 Python 后台和 Electron 壳，
 不拉取远程仓库。每轮自动创建 `outputs/desktop-build-日期时间-随机标识/`，
-内含 v68 后台目录/ZIP 以及 `XianYuMaterialDesktop_v68_installer/`，后者包含
+内含 v69 后台目录/ZIP 以及 `XianYuMaterialDesktop_v69_installer/`，后者包含
 NSIS 安装器、`.blockmap`、`latest.yml` 和 `win-unpacked/`，本地构建不会发布。
 避免固定版本目录已存在时阻止日常重建，既有产物不移动、不覆盖。
 `-OutputRoot` 可显式指定新的父目录，目录已存在时立即拒绝。
@@ -1134,7 +1202,7 @@ NSIS 安装器、`.blockmap`、`latest.yml` 和 `win-unpacked/`，本地构建�
 
 `build_portable.ps1` 增加 `-OutputRoot` 指定后台输出父目录，默认仍为原 `outputs/`；
 `desktop/build-installer.cjs` 第二个位置参数接收安装包输出目录；直接调用未指定时
-仍为 `outputs/XianYuMaterialDesktop_v68_installer/`。旧 v60 便携入口
+仍为 `outputs/XianYuMaterialDesktop_v69_installer/`。旧 v60 便携入口
 `desktop/package.cjs` 第二个位置参数接收桌面输出父目录。
 构建继续执行 cryptg/TDLib 自检、npm 安全测试、真实桌面 EXE 离线验收、
 空配置/运行数据隔离和 ZIP CRC 检查。官方 Electron 下载不可达时仍须显式选择镜像。
@@ -1191,6 +1259,33 @@ Telegram API、频道媒体和工作台动作测试 213 项通过（Telethon 事
 新增三包同组、版本标签与精确下载请求在 1360/390/320 像素的界面验收通过。
 包含旧缓存字段重新推导、分卷/比例/支撑组合和避免误删名称的回归；diff 空白检查通过。
 本次没有执行真实账号传输或重建桌面 EXE。
+
+### B.2 频道分包核对与同名重发
+
+`model_grouping.archive_parts()` 识别 ZIP/RAR 最外层的 `partN`、`Part N of M`、`第N卷`、`分卷N`，
+保留内层章节、版本、支撑、比例与格式。扫描按待发布页和最终列表推导，频道缓存合并及过滤转发后的
+快照按实际可见范围重算；旧 `series_*` 与 `model_variant_key` 共用分组。消息 ID 间距超过 12 或时间
+间隔超过 6 小时拆为不同发布批次。冲突卷号分开选择；`model_part_total` 为声明值，`series_total` 是
+缓存计数，`model_part_missing` 最多列出 8 个缺号。`model_part_state` 区分普通文件 `single`、仅首卷
+`first_only`、有缺号 `missing`、冲突 `conflict`、声明编号齐 `numbered`、总数未知 `unknown`、
+未知总数且多卷等大（至少 1000 MiB）`check_tail`，均不代替实际校验。
+
+同名且相邻的消息（间隔不超过 120 秒）出现固定整 MiB 的大包和不大于前包的末包，或相同前后缀与
+扩展名的 `pt`、`vol`、`pack`、中间 `part`、末尾数字从 1 连续编号（间隔不超过 6 条、30 分钟），
+只提示 `candidate`，不推断卷号、不自动联选。旧缓存时间缺失时仍要求消息 ID 间隔满足条件。
+“分包待核对”按文件筛选。详情可对照原消息，选择同组 `confirmed`、独立 `separate` 或恢复自动。
+明确编号也可手动拆开。分卷、疑似和确认分包均跳过逐文件自动上传；下载和重试仍按原任务和校验执行。
+未增加物理分卷联合测试、拼接、自动改名或跨频道匹配。
+
+`POST /api/channel-parts` 接收 `{channel, key, decision}`；`decision` 为 `together/separate/auto`。
+同源与活动来源检查后，在 `ChannelCatalog.edit()` 内复核可见候选，按判断依据和有序的消息 ID、
+原名、大小计算 `model_review_key`，不同文件集不复用。每个来源缓存顶层 `model_reviews` 最多保留
+1000 条本机判断，原子替换保存，快照只返回推导字段；不扩展云端同步白名单。离线回归入口见
+`tests/test_model_grouping.py`、`tests/test_workbench_actions.py`、`tests/test_naming.py` 及 `tests/check_model_groups_ui.py`。
+
+本轮相关测试 481 项通过。模型详情离线验收覆盖 1360、390、320 像素，核对同名三包、恢复自动后
+标为独立、按重发批次选择、缺号及等大尾卷提示。工作台、频道页、频道选择器离线验收通过。
+未连接真实账号下载或上传，未对真实同名分包做联合解压验证。
 
 ## 附录 C. 2026-12-04 Gemini 本地源码 MCP（开发环境）
 

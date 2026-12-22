@@ -27,16 +27,17 @@ from .adapters import (LocalCloudStorageAdapter, LocalTelegramAdapter,
 from .config import PipelineConfig
 from .pipeline import run_pipeline
 from .quark_browser import QuarkBrowserStorageAdapter
-from .quark_login import login_and_capture_cookie
+from .quark_login import LOGIN_URL as QUARK_LOGIN_URL, login_and_capture_cookie
 from .quark_cli import QuarkCLIStorageAdapter, validate_quark_cli_settings
 from .quark_api import (FID, QuarkAPIError, QuarkAPIStorageAdapter, QuarkDeletePending,
                         validate_cookie, validate_quark_api_settings)
 from .models import utc_now
 from .runtime import configure_logging, validate_browser_path, telegram_crypto_backend
 from .archive_validation import find_archive_tester, validate_rar
-from .browser_profiles import check_browser, resolve_browser_profile, version_text
+from .browser_profiles import check_browser, detect_browsers, resolve_browser_profile, version_text
 from .browser_download import DownloadCancelled
 from .channel_catalog import ChannelCatalog
+from .model_grouping import archive_parts
 from .channel_sources import ChannelDirectory, normalize_public_channel
 from .telegram_sources import source_scope, split_scope
 from .server_sync import ServerSync
@@ -47,7 +48,12 @@ from .admin_auth import AuthHandlerMixin, AdminAuth, LOGOUT_HTML
 from .download_diagnostics import export_diagnostics
 from .naming import NameTranslator, validate_name, validate_naming_settings
 from .product_drafts import ProductDraftStore, DraftConflict, missing_fields, validate_qianniu_url
-from .qianniu_browser import QianniuDraftAdapter, QianniuSavePending, QianniuSessionError, validate_adapter
+from .product_delivery import MAX_BATCH, associations, delivery, duplicates, share_clock, sources
+from .product_templates import bulk_edit
+from .product_workflow import ProductWorkflow
+from .qianniu_browser import (QianniuDraftAdapter, QianniuSavePending, QianniuSessionError,
+                             template_issues, validate_adapter, validate_category_source)
+from .qianniu_products import copy_product_url, products_url, read_products
 from .qianniu_shop import shop_name
 from .qianniu_warehouse import validate_publish_url, validate_warehouse_title, warehouse_edit_url, warehouse_item_id
 from .telegram_login import TelegramLogin, TelegramLoginBusy
@@ -57,6 +63,12 @@ QIANNU_TEMPLATE_FIELDS = {
     "qianniu_shop_name", "qianniu_publish_url", "qianniu_auto_create_draft", "qianniu_auto_save_draft",
     "qianniu_default_price", "qianniu_default_stock", "qianniu_default_category", "qianniu_default_format",
     "qianniu_default_variant", "qianniu_default_description", "qianniu_form_selectors", "qianniu_save_target",
+}
+SHOP_CONFIRM_SECONDS = 15 * 60
+QIANNIU_LOOKUPS = {
+    "/api/qianniu/categories": "读取淘宝类目",
+    "/api/qianniu/products": "读取店铺商品",
+    "/api/qianniu/product-template": "核对模板商品",
 }
 
 
@@ -87,6 +99,8 @@ class WebState:
                                   "found": 0, "added": 0, "updated": 0}
         self.telegram_topics = {"stage": "idle", "channel": "", "found": 0, "error": ""}
         self.qianniu_shop = {"stage": "idle", "ticket": "", "candidates": [], "error": ""}
+        self.qianniu_categories = {}
+        self.qianniu_products = {}
         self.quark_login = {"stage": "idle", "message": "", "saved_at": ""}
         self.lock = threading.Lock()
         # Serialize configuration saves and validated starts without holding the log lock.
@@ -97,18 +111,29 @@ class WebState:
             self.logs.append(message)
             self.logs = self.logs[-500:]
 
+    def product_snapshot(self):
+        with self.lock:
+            products = self.qianniu_products
+            if products.get("stage") == "ready" and time.monotonic() >= products["expires"]:
+                self.qianniu_products = {"task_id": products["task_id"], "stage": "expired", "items": [],
+                                         "error": "商品列表已过期，请重新读取"}
+            return {key: value for key, value in self.qianniu_products.items() if key != "expires"}
+
     def snapshot(self) -> dict:
         with self.lock:
             scan = dict(self.channel_scan)
             if scan and "elapsed_seconds" not in scan:
                 scan["elapsed_seconds"] = round(time.monotonic() - self.channel_scan_started, 1)
             telegram_channels = dict(self.telegram_channels)
+            shop = dict(self.qianniu_shop)
+            if shop.get("stage") == "detected" and time.time() - shop.get("detected_at", 0) > SHOP_CONFIRM_SECONDS:
+                shop.update(stage="expired", ticket="", candidates=[])
             return {"running": self.running, "logs": list(self.logs), "action": self.action,
                     "task_id": self.task_id, "stop_requested": self.running and self.stop_event.is_set(),
                     "error": self.error, "channel_scan": scan,
                     "channel_requests_open": self.channel_requests_open,
                     "telegram_channels": telegram_channels, "telegram_topics": dict(self.telegram_topics),
-                    "qianniu_shop": dict(self.qianniu_shop), "quark_login": dict(self.quark_login)}
+                    "qianniu_shop": shop, "quark_login": dict(self.quark_login)}
 
     def busy_reasons(self) -> list[str]:
         """Return active work that must finish before an update or shutdown."""
@@ -224,6 +249,15 @@ def config_payload(config: PipelineConfig) -> dict:
     }
 
 
+def with_default_browser(config: PipelineConfig, options: list[dict[str, str]] | None = None) -> PipelineConfig:
+    """Bind a browser to this operation only; never replace an explicit profile choice."""
+    if config.browser_executable_path:
+        return config
+    if options is None:
+        options = detect_browsers()
+    return replace(config, browser_executable_path=options[0]["path"]) if options else config
+
+
 def browser_payload(config: PipelineConfig) -> dict:
     if config.upload_provider != "quark_browser":
         return {"browser_version": "", "browser_profile_dir": "", "browser_profile_status": "",
@@ -237,7 +271,7 @@ def browser_payload(config: PipelineConfig) -> dict:
                 "browser_profile_error": str(exc)}
 
 
-def write_config(path: Path, payload: dict) -> None:
+def write_config(path: Path, payload: dict, *, logout_quark: bool = False) -> None:
     existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     updates = dict(payload)
     if ("quark_api_parent_fid" in updates
@@ -247,6 +281,12 @@ def write_config(path: Path, payload: dict) -> None:
     for secret in ("telegram_api_hash", "quark_cookie", "data_server_token", "data_server_db_password"):
         if not updates.get(secret):
             updates.pop(secret, None)
+    if logout_quark:
+        # Rotate the base for *all* browsers in the same atomic write as the Cookie.
+        # A profile may be shared with an imported config; never delete it.
+        base = Path(existing.get("quark_browser_profile", PipelineConfig().quark_browser_profile))
+        updates.update(quark_cookie="", quark_api_parent_fid="0", quark_api_folder_path="",
+                       quark_folder_url="", quark_browser_profile=str(base.parent / f"quark-{uuid4().hex[:16]}"))
     existing.update(updates)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -257,7 +297,7 @@ def write_config(path: Path, payload: dict) -> None:
 def save_product_template(path: Path, config: PipelineConfig, drafts: ProductDraftStore, values: dict) -> int:
     saved = replace(config, **values)
     if saved.qianniu_auto_save_draft:
-        validate_adapter(saved)
+        validate_adapter(with_default_browser(saved))
     write_config(path, values)
     try:
         return drafts.bind_unassigned_shop(saved.qianniu_shop_name) if saved.qianniu_shop_name.strip() else 0
@@ -384,6 +424,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     transfers = TransferStore(PipelineConfig.from_json(config_path))
     drafts = ProductDraftStore(transfers.config.output_dir)
     catalog = ChannelCatalog(PipelineConfig.from_json(config_path).output_dir)
+    products_flow = ProductWorkflow(drafts, transfers, catalog)
+    warehouse_categories = {}
     recovered_images = catalog.recover_interrupted()
     if recovered_images:
         logging.info("已恢复 %d 条中断的图片加载状态，可单独重新加载", recovered_images)
@@ -584,8 +626,9 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 body = (HTML + (LOGOUT_HTML if self.auth else "")).encode("utf-8")
                 self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             elif path == "/api/config":
-                config = PipelineConfig.from_json(config_path)
-                self.json_response({**config_payload(config), **browser_payload(config)})
+                options = detect_browsers()
+                config = with_default_browser(config, options)
+                self.json_response({**config_payload(config), **browser_payload(config), "browser_options": options})
             elif path == "/api/logs":
                 self.json_response(state.snapshot())
             elif path == "/api/download-diagnostics/export":
@@ -607,8 +650,13 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                     "record_remove_supported": True, "telegram_login": telegram_login.status(),
                                     "busy_reasons": busy_reasons()})
             elif path == "/api/drafts":
-                self.json_response({**drafts.snapshot(), "template": {
+                with state.lock:
+                    categories = dict(state.qianniu_categories)
+                self.json_response({**products_flow.snapshot(config), "template": {
                     key: getattr(config, key) for key in QIANNU_TEMPLATE_FIELDS},
+                    "template_issues": template_issues(config),
+                    "qianniu_categories": categories,
+                    "qianniu_products": state.product_snapshot(),
                     "running": state.running, "action": state.action,
                     "qianniu_shop": state.snapshot()["qianniu_shop"]})
             elif path == "/api/data-sync":
@@ -682,7 +730,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         archive.writestr("product.json", json.dumps(
                             {key: row[key] for key in ("title", "price", "stock", "category", "format", "variant", "description")},
                             ensure_ascii=False, indent=2))
-                        archive.writestr("delivery.txt", row["filename"] + "\n" + row["share_url"])
+                        current = delivery(row, transfers)
+                        archive.writestr("delivery.txt", current["text"] or "不可交付：" + current["reason"])
                         for index, selected in enumerate(row["image_indices"]):
                             image, _ = drafts.preview(row["id"], selected)
                             archive.write(image, f"images/{index + 1}{image.suffix}")
@@ -819,6 +868,27 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             if desktop is not None and desktop.closing.is_set():
                 self.json_response({"message": "程序正在退出，请等待任务保存"}, 409)
                 return
+            if path == "/api/channel-parts":
+                with state.control_lock:
+                    if state.running or (desktop is not None and desktop.closing.is_set()):
+                        self.json_response({"message": "请等当前任务结束后再核对分包"}, 409)
+                        return
+                    try:
+                        config = PipelineConfig.from_json(config_path)
+                        require_selected_channel(config)
+                        scope = catalog_source(config)
+                        if set(arguments) != {"channel", "key", "decision"} or arguments["channel"] != scope:
+                            raise ValueError("频道或话题已变化，请刷新后重新核对")
+                        catalog.review_parts(scope, arguments["key"], arguments["decision"],
+                                             exclude_forwarded_posts=config.exclude_forwarded_posts)
+                    except ValueError as exc:
+                        self.json_response({"message": str(exc)}, 400)
+                        return
+                    except OSError:
+                        self.json_response({"message": "分包核对未保存，请检查本机目录权限和磁盘空间"}, 500)
+                        return
+                self.json_response({"message": "分包判断已在本机更新"})
+                return
             if path == "/api/telegram-proxy-check":
                 try:
                     if set(arguments) - {"telegram_ghelper_profile", "telegram_api_proxy_url"}:
@@ -832,6 +902,29 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                     self.json_response({"message": str(exc)}, 400)
                     return
                 self.json_response(result)
+                return
+            if path == "/api/quark-logout":
+                if set(arguments) != {"confirm"} or arguments["confirm"] is not True:
+                    self.json_response({"message": "请确认退出本机夸克账号"}, 400)
+                    return
+                with state.control_lock:
+                    if desktop is not None and desktop.closing.is_set():
+                        self.json_response({"message": "程序正在退出，请等待任务保存"}, 409)
+                        return
+                    if state.busy_reasons() or telegram_login.active:
+                        self.json_response({"message": "请在当前任务或登录结束后退出夸克账号"}, 409)
+                        return
+                    try:
+                        write_config(config_path, {}, logout_quark=True)
+                        transfers.use_config(PipelineConfig.from_json(config_path))
+                    except (OSError, ValueError, TypeError, RuntimeError):
+                        self.json_response({"message": "退出夸克账号未完成，请检查本机配置和目录权限后重试"}, 500)
+                        return
+                    with state.lock:
+                        state.quark_login = {"stage": "idle", "message": "", "saved_at": ""}
+                        if state.action == "quark-login":
+                            state.error = ""
+                self.json_response({"message": "已退出本机夸克账号，请重新登录并选择上传目录"})
                 return
             if path == "/api/quark-folders":
                 try:
@@ -911,6 +1004,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         self.json_response({"message": str(exc)}, 400)
                 return
             if path in {"/api/drafts/create", "/api/drafts/save", "/api/drafts/template",
+                        "/api/drafts/associations", "/api/drafts/review", "/api/drafts/bulk",
+                        "/api/drafts/templates", "/api/drafts/delivery",
                         "/api/drafts/preflight", "/api/drafts/confirm", "/api/drafts/reopen", "/api/qianniu/shop/confirm"}:
                 with state.control_lock:
                     try:
@@ -921,8 +1016,12 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                 return
                             if set(arguments) - QIANNU_TEMPLATE_FIELDS:
                                 raise ValueError("发布模板字段无效")
-                            save_product_template(config_path, config, drafts, arguments)
-                            result = {"message": "发布模板已保存"}
+                            count = save_product_template(config_path, config, drafts, arguments)
+                            if arguments.get("qianniu_shop_name", config.qianniu_shop_name) != config.qianniu_shop_name:
+                                with state.lock:
+                                    state.qianniu_shop = {"stage": "idle", "ticket": "", "candidates": [], "error": ""}
+                                    state.qianniu_products = {}
+                            result = {"message": "发布模板已保存", "bound_drafts": count}
                         elif path == "/api/qianniu/shop/confirm":
                             if state.running:
                                 self.json_response({"message": "请等待店铺识别任务结束后确认"}, 409)
@@ -934,7 +1033,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             index = arguments["index"]
                             if (not detected.get("ticket") or arguments["ticket"] != detected["ticket"]
                                     or detected["stage"] != "detected"
-                                    or time.time() - detected.get("detected_at", 0) > 900
+                                    or time.time() - detected.get("detected_at", 0) > SHOP_CONFIRM_SECONDS
                                     or not 0 <= index < len(detected["candidates"])):
                                 raise DraftConflict("识别结果已失效，请重新登录识别店铺")
                             if config.qianniu_shop_name != detected.get("base_shop", ""):
@@ -945,28 +1044,37 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             count = save_product_template(config_path, config, drafts, {"qianniu_shop_name": name})
                             with state.lock:
                                 state.qianniu_shop.update(stage="confirmed", selected=index, error="")
+                                state.qianniu_products = {}
                             result = {"message": f"已绑定店铺：{name}", "shop_name": name, "bound_drafts": count}
-                        elif path == "/api/drafts/create":
-                            if set(arguments) != {"ids"}:
-                                raise ValueError("请选择要整理的素材")
-                            ids = arguments["ids"]
-                            if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
-                                    or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids)):
-                                raise ValueError("请选择 1 至 100 个不重复的素材")
-                            tasks = [transfers.get(i) for i in ids]
-                            if any(t.get("remote_device") or t.get("record_removed_at") or t.get("upload_status") != "completed"
-                                   or not t.get("share_url") or t.get("upload_provider") not in {"quark_api", "quark_browser", "quark_cli"}
-                                   for t in tasks):
-                                raise ValueError("只能添加本机已上传夸克并取得分享链接的素材")
-                            created = [drafts.create(task, config)["id"] for task in tasks]
-                            result = {"message": "商品资料已整理，已有草稿保留原编辑内容", "ids": created}
+                        elif path == "/api/drafts/associations":
+                            if set(arguments) != {"id"} or not isinstance(arguments["id"], str):
+                                raise ValueError("请选择要核对的文件")
+                            result = {"items": associations(drafts, transfers.get(arguments["id"]))}
+                        elif path == "/api/drafts/delivery":
+                            row = drafts.get(arguments.get("id"))
+                            if set(arguments) != {"id", "revision"} or arguments["revision"] != row["revision"]:
+                                raise DraftConflict("商品已变化，请刷新后重新复制")
+                            result = delivery(row, transfers)
+                            if not result["url"]:
+                                raise ValueError(result["reason"])
+                        elif path in {"/api/drafts/create", "/api/drafts/review", "/api/drafts/bulk", "/api/drafts/templates"}:
+                            if state.running:
+                                raise DraftConflict("请等待当前任务完成后再整理资料")
+                            if path == "/api/drafts/review":
+                                result = products_flow.review(arguments, config)
+                            elif path == "/api/drafts/create":
+                                result = products_flow.create(arguments, config)
+                            elif path == "/api/drafts/templates":
+                                result = products_flow.library.save(arguments, config)
+                            else:
+                                result = bulk_edit(drafts, products_flow.library, transfers, config, arguments)
                         elif path == "/api/drafts/save":
                             if set(arguments) != {"id", "revision", "values"}:
                                 raise ValueError("商品资料保存参数无效")
                             row = drafts.edit(arguments["id"], arguments["revision"], arguments["values"])
                             result = {"message": "商品资料已保存", "id": row["id"], "revision": row["revision"]}
                         elif path == "/api/drafts/preflight":
-                            result = draft_preflight(arguments, config)
+                            result = draft_preflight(arguments, with_default_browser(config))
                         else:
                             if state.running:
                                 raise DraftConflict("请等待当前任务结束后核对")
@@ -1015,7 +1123,10 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             raise ValueError("更换云端服务地址时请重新填写同步密码")
                         if arguments.get("telegram_access_mode", "api") != "api" or arguments.get("telegram_run_mode", "once") != "once":
                             raise ValueError("仅支持 Telegram API 抓取一次")
-                        validate_source_settings({**config_payload(existing), **payload}, existing,
+                        validation = {**config_payload(existing), **payload}
+                        if validation["upload_provider"] == "quark_browser" and "browser_executable_path" not in payload:
+                            validation["browser_executable_path"] = with_default_browser(existing).browser_executable_path
+                        validate_source_settings(validation, existing,
                                                  require_quark_cookie=False)
                         replace(existing, **{key: value for key, value in payload.items()
                                              if (key.startswith("data_server_") or key in QIANNU_TEMPLATE_FIELDS) and
@@ -1174,6 +1285,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             raise ValueError("请先确认要移除的素材记录")
                         identity = arguments["id"]
                         task = transfers.get(identity)
+                        if any(r["protected"] for r in associations(drafts, task)):
+                            raise DraftConflict("此记录关联已保存或待确认的商品，移除后将无法核对交付，请保留")
                         transfers.remove_record(identity)
                     except (ValueError, RuntimeError, OSError) as exc:
                         self.json_response({"message": str(exc)}, 400)
@@ -1283,7 +1396,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                           "/api/channel-download", "/api/channel-cover", "/api/quark-login", "/api/quark-cli-login",
                           "/api/quark-cli-check", "/api/quark-api-check",
                           "/api/browser-check",
-                          "/api/drafts/publish", "/api/qianniu/login"}:
+                          "/api/drafts/publish", "/api/drafts/renew", "/api/qianniu/login", *QIANNIU_LOOKUPS}:
                 with state.control_lock:
                     if telegram_login.active:
                         self.json_response({"message": "Telegram 正在登录，请完成或关闭登录窗口后再开始任务"}, 409)
@@ -1304,6 +1417,10 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         return
                     try:
                         config = PipelineConfig.from_json(config_path)
+                        if (path in {"/api/browser-check", "/api/quark-login", "/api/qianniu/login",
+                                     *QIANNIU_LOOKUPS, "/api/drafts/publish"}
+                                or config.upload_provider == "quark_browser" or config.qianniu_auto_save_draft):
+                            config = with_default_browser(config)
                         if path in {"/api/download", "/api/retry", "/api/channel-download"}:
                             auto_upload = arguments.get("auto_upload_after_download", config.auto_upload_after_download)
                             if type(auto_upload) is not bool:
@@ -1315,11 +1432,44 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                 if config.upload_provider == "quark_browser":
                                     validate_browser_path(config.browser_executable_path)
                                 cloud_adapter(config)
-                        if path == "/api/drafts/publish":
+                        if path == "/api/drafts/renew":
+                            products_flow.renewal(arguments, config)
+                            validate_quark_api_settings({}, config)
+                        elif path == "/api/drafts/publish":
                             report = draft_preflight(arguments, config)
                             issues = [f"{item['title']}：{item['error']}" for item in report["items"] if item["error"]]
                             if issues:
                                 raise ValueError("；".join(issues))
+                        elif path == "/api/qianniu/products":
+                            shop = shop_name(arguments.get("shop"))
+                            if set(arguments) != {"shop", "page"} or not shop:
+                                raise ValueError("请先确认目标店铺，再读取商品列表")
+                            products_url(arguments["page"])
+                            validate_browser_path(config.browser_executable_path)
+                            config = replace(config, qianniu_shop_name=shop, qianniu_save_target="warehouse")
+                        elif path == "/api/qianniu/product-template":
+                            if set(arguments) != {"shop", "task_id", "item_id"}:
+                                raise ValueError("模板商品参数无效")
+                            url = copy_product_url(arguments["item_id"])
+                            products = state.product_snapshot()
+                            if (products.get("stage") != "ready" or arguments["shop"] != products["shop"]
+                                    or arguments["task_id"] != products["task_id"]
+                                    or not any(row["id"] == arguments["item_id"] for row in products["items"])):
+                                raise ValueError("商品不在当前店铺的有效列表中，请重新读取")
+                            config = replace(config, qianniu_shop_name=products["shop"],
+                                             qianniu_save_target="warehouse", qianniu_publish_url=url)
+                            validate_category_source(config)
+                        elif path == "/api/qianniu/categories":
+                            if (set(arguments) != {"target", "shop", "url", "selectors"}
+                                    or not isinstance(arguments["target"], str)
+                                    or not isinstance(arguments["selectors"], dict)
+                                    or set(arguments["selectors"]) - {"shop", "category"}):
+                                raise ValueError("读取类目的参数无效")
+                            config = replace(config, qianniu_shop_name=arguments["shop"],
+                                             qianniu_save_target=arguments["target"],
+                                             qianniu_publish_url=arguments["url"],
+                                             qianniu_form_selectors=arguments["selectors"])
+                            validate_category_source(config)
                         elif path == "/api/qianniu/login":
                             if set(arguments) - {"url", "shop_selector"}:
                                 raise ValueError("千牛登录参数无效")
@@ -1356,6 +1506,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             if type(task.get("upload_size")) is not int or task["upload_size"] <= 0:
                                 raise ValueError("原上传文件大小缺失，无法删除")
                             transfers.upload_name(task["id"])
+                            products_flow.guard_delete(task, arguments)
                             validate_quark_api_settings({}, config)
                         elif path in {"/api/names/generate", "/api/names/apply"}:
                             identities = arguments.get("ids")
@@ -1539,7 +1690,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                                             "download_status": "queued",
                                         })
                                         reuse_catalog_preview(identity)
-                                        channel_upload_modes[identity] = config.auto_upload_after_download
+                                        channel_upload_modes[identity] = (config.auto_upload_after_download
+                                            and row.get("model_part_state") not in ("candidate", "confirmed"))
                                     else:
                                         catalog.update_cover(catalog_source(config), mid, full_status="loading", full_error="")
                                 state.channel_request_keys.update(keys)
@@ -1569,8 +1721,19 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             state.telegram_topics = {"stage": "loading", "channel": channel_key(arguments["key"]),
                                                      "found": 0, "error": ""}
                         if path == "/api/qianniu/login":
+                            state.qianniu_products = {}
                             state.qianniu_shop = {"stage": "starting", "ticket": uuid4().hex,
                                                  "base_shop": config.qianniu_shop_name, "candidates": [], "error": ""}
+                        if path in QIANNIU_LOOKUPS:
+                            lookup_task = state.task_id
+                            lookup = {"task_id": lookup_task, "stage": "reading", "items": []}
+                            if path == "/api/qianniu/products":
+                                state.qianniu_products = {**lookup, "shop": config.qianniu_shop_name,
+                                                          "page": arguments["page"]}
+                            else:
+                                if path == "/api/qianniu/product-template":
+                                    lookup.update(source=arguments["task_id"], item_id=arguments["item_id"])
+                                state.qianniu_categories = lookup
                         if path == "/api/quark-login" and config.upload_provider == "quark_api":
                             state.quark_login = {"stage": "opening", "message": "正在打开夸克登录窗口", "saved_at": ""}
                 if registration_error:
@@ -1583,7 +1746,10 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                     return
                 if not busy:
                     threading.Thread(target=worker, args=(path, arguments, config), daemon=True).start()
-                self.json_response({"message": "任务已加入下载/图片队列" if busy else "任务已启动"})
+                if path in QIANNIU_LOOKUPS:
+                    self.json_response({"message": "正在" + QIANNIU_LOOKUPS[path], "task_id": lookup_task})
+                else:
+                    self.json_response({"message": "任务已加入下载/图片队列" if busy else "任务已启动"})
             else:
                 self.send_error(404)
 
@@ -1593,7 +1759,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             logging.info("Web %s", format % args)
 
     def upload_tasks(identities: list[str], config: PipelineConfig) -> None:
-        automatic_drafts = []
+        completed_uploads = []
         if config.upload_provider == "quark_api":
             translator = None
             for identity in identities:
@@ -1694,6 +1860,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 final_status = "local" if config.upload_provider == "local" else "completed"
                 final_size = task.get("upload_size", 0) if recovering else source.stat().st_size
                 transfers.update(identity, upload_status=final_status, share_url=result, error="",
+                                 **share_clock(config),
                                  upload_received=final_size, upload_size=final_size,
                                  upload_speed=0, upload_eta=None, upload_phase="completed")
                 logging.info("素材上传结束: %s (%s)", source.name, config.upload_provider)
@@ -1710,17 +1877,15 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         state.error = "部分素材上传未完成，请查看任务错误信息"
                     logging.exception("素材上传未完成: %s", task["filename"])
                 return
-            if final_status == "completed" and config.qianniu_auto_create_draft:
+            if final_status == "completed":
                 try:
-                    row = drafts.create(transfers.get(identity), config)
-                    if row["status"] == "ready" and not row.get("manual_retry"):
-                        automatic_drafts.append((row["id"], row["revision"]))
-                    logging.info("上传后商品资料已整理：%s", source.name)
+                    drafts.sync_link(transfers.get(identity))
+                    if config.qianniu_auto_create_draft:
+                        completed_uploads.append(identity)
                 except Exception:
-                    # Editorial failures must never roll back or repeat successful uploads.
-                    logging.exception("文件已上传，商品资料整理未完成：%s", source.name)
+                    logging.exception("文件已上传，商品交付链接同步未完成：%s", source.name)
                     with state.lock:
-                        state.error = "文件已上传，但商品资料整理失败，请在商品草稿中重试"
+                        state.error = "文件已上传，但商品交付资料同步失败，请核对商品草稿"
 
         concurrency = config.quark_api_file_concurrency if config.upload_provider == "quark_api" else 1
         logging.info("开始批量上传：%d 个素材，同时上传数=%d", len(identities), concurrency)
@@ -1730,10 +1895,40 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
         else:
             with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="QuarkUpload") as pool:
                 list(pool.map(upload_one, identities))
+        if not completed_uploads:
+            return
+        automatic_drafts = []
+        ordered = [i for i in identities if i in completed_uploads]
+        for group in products_flow.groups(ordered, config, "group"):
+            try:
+                matches = duplicates(drafts, group, config.qianniu_shop_name.strip())
+                if any("同一素材" in match["reasons"] for match in matches):
+                    logging.info("素材已有商品，保留原编辑及交付：%s", group[0]["filename"])
+                    continue
+                row = (drafts.create(group[0], config, group=group) if len(group) > 1
+                       else drafts.create(group[0], config))
+                if matches or any(t["model_part_state"] not in ("single", "separate") for t in group):
+                    logging.warning("疑似重复或分包，已暂停自动推送：%s", row["title"])
+                    drafts.update_status(row["id"], "attention", error="可能已有同款商品或属于分包，请人工核对后推送",
+                                         manual_retry=True)
+                    continue
+                if len(group) > 1 and not state.stop_event.is_set():
+                    products_flow.renew({"id": row["id"], "revision": row["revision"]}, config, cloud_adapter(config))
+                    row = drafts.get(row["id"])
+                if row["status"] == "ready" and not row.get("manual_retry"):
+                    automatic_drafts.append((row["id"], row["revision"]))
+            except DownloadCancelled:
+                return
+            except Exception:
+                logging.exception("文件已上传，商品资料整理未完成：%s", group[0]["filename"])
+                with state.lock:
+                    state.error = "文件已上传，但商品资料整理失败，请在商品草稿中核对交付"
         if config.qianniu_auto_save_draft and automatic_drafts and not state.stop_event.is_set():
             with state.lock:
                 state.action = "drafts/publish"
-            save_product_drafts(dict(automatic_drafts), config)
+            for start in range(0, len(automatic_drafts), MAX_BATCH):
+                if state.stop_event.is_set() or not save_product_drafts(dict(automatic_drafts[start:start + MAX_BATCH]), config):
+                    break
 
     def resolve_pending(arguments, *, reopen):
         row = drafts.get(arguments.get("id"))
@@ -1765,7 +1960,7 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
     def draft_preflight(arguments, config):
         validate_adapter(config)
         entries = arguments.get("entries")
-        if set(arguments) - {"entries", "destination"} or not isinstance(entries, list) or not 1 <= len(entries) <= 20:
+        if set(arguments) - {"entries", "destination"} or not isinstance(entries, list) or not 1 <= len(entries) <= MAX_BATCH:
             raise ValueError("请选择 1 至 20 条商品草稿")
         destination = {"target": config.qianniu_save_target, "shop": config.qianniu_shop_name.strip(),
                        "url": config.qianniu_publish_url}
@@ -1781,12 +1976,13 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             seen.add(row["id"])
             if type(entry["revision"]) is not int or entry["revision"] != row["revision"]:
                 raise DraftConflict("商品资料已变化，请刷新列表")
-            error = ""
+            error, matches = "", []
             try:
                 validate_publishable(row, config)
+                matches = duplicates(drafts, sources(row, transfers), row["shop_name"], row["id"])
             except (ValueError, OSError) as exc:
                 error = str(exc)
-            items.append({**entry, "title": row["title"] or row["filename"], "error": error,
+            items.append({**entry, "title": row["title"] or row["filename"], "error": error, "duplicates": matches,
                           "price": row["price"], "stock": row["stock"], "images": len(row["image_indices"])})
         return {"destination": destination, "items": items}
 
@@ -1798,26 +1994,33 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             raise ValueError("请补充：" + "、".join(missing))
         if row["shop_name"] != config.qianniu_shop_name.strip():
             raise ValueError("草稿所属店铺与当前发布模板不一致")
+        preset = row.get("preset")
+        if preset and (preset["target"] != config.qianniu_save_target or preset["url"] != config.qianniu_publish_url):
+            raise ValueError(f"请在发布模板中载入并保存「{preset['name']}」的发布位置，或重新套用模板")
         if config.qianniu_save_target == "warehouse":
             validate_warehouse_title(row["title"])
-        task = transfers.get(row["task_id"])
-        if (task.get("record_removed_at") or task.get("remote_device") or task.get("cloud_delete_status") in {"deleting", "pending"}
-                or task.get("upload_status") != "completed" or not row["share_url"] or task.get("share_url") != row["share_url"]
-                or task.get("upload_remote_fid", "") != row.get("upload_remote_fid", "")):
-            raise ValueError("关联的网盘文件或链接已变化，请先核对交付资料")
+            category = warehouse_categories.get((row["shop_name"], config.qianniu_publish_url))
+            if category and row["category"].strip() not in {category, category.split(">>")[-1].strip()}:
+                raise ValueError("商品类目与已读取的复制页不一致：" + category)
+        current = delivery(row, transfers)
+        if not current["url"]:
+            raise ValueError(current["reason"])
+        row["share_url"] = current["url"]
         return [drafts.preview(row["id"], index)[0] for index in row["image_indices"]]
 
     def save_product_drafts(revisions, config):
+        if not 1 <= len(revisions) <= MAX_BATCH:
+            raise ValueError("每批最多推送 20 件商品")
         validate_adapter(config)
         warehouse = config.qianniu_save_target == "warehouse"
         template_id = validate_publish_url(config.qianniu_publish_url) if warehouse else ""
         with QianniuDraftAdapter(config, state.stop_event) as adapter:
             for identity, revision in revisions.items():
                 if state.stop_event.is_set():
-                    break
+                    return False
                 receipt_received = False
                 try:
-                    with drafts.lock:
+                    with transfers.lock, drafts.lock:
                         row = drafts.get(identity)
                         if row["revision"] != revision or row["status"] in {"saving", "saved", "pending"}:
                             logging.warning("商品资料已变化，跳过本次千牛提交：%s", identity)
@@ -1851,11 +2054,13 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                         state.error = "部分商品草稿需要处理，请查看草稿详情"
                     logging.warning("千牛商品未确认保存：%s，%s", identity, exc)
                     if isinstance(exc, (DownloadCancelled, QianniuSessionError)) or uncertain:
-                        break
+                        return False
+        return True
 
     def delete_cloud_file(arguments, config):
         identity = arguments["id"]
         task = transfers.get(identity)
+        products_flow.guard_delete(task, arguments)
         pending = task.get("cloud_delete_status") == "pending"
         transfers.update(identity, cloud_delete_status="deleting", cloud_delete_error="")
         try:
@@ -1925,7 +2130,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                             remote_name=task.get("remote_filename", ""), rename_to=candidate,
                             pending_name=task.get("rename_pending_name", ""),
                         )
-                        transfers.update(identity, share_url=result, upload_status="completed", error="")
+                        transfers.update(identity, share_url=result, upload_status="completed", error="", **share_clock(config))
+                        drafts.sync_link(transfers.get(identity))
                     translator.remember(task["filename"], candidate)
                     transfers.update(identity, naming_quality="confirmed", naming_untranslated=[],
                                      naming_note="已人工确认名称")
@@ -1942,8 +2148,43 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
         auto_upload_candidates.clear()
         try:
             logging.info("开始任务，上传方式=%s", config.upload_provider)
+            if action == "/api/drafts/renew":
+                products_flow.renew(arguments, config, cloud_adapter(config))
+                logging.info("已核对原文件并更新商品交付链接")
+                return
             if action == "/api/drafts/publish":
                 save_product_drafts({entry["id"]: entry["revision"] for entry in arguments["entries"]}, config)
+                return
+            if action == "/api/qianniu/products":
+                def product_stage(stage):
+                    with state.lock:
+                        state.qianniu_products.update(stage=stage)
+
+                with QianniuDraftAdapter(config, state.stop_event) as adapter:
+                    products = read_products(adapter, arguments["page"], product_stage)
+                with state.lock:
+                    if state.stop_event.is_set():
+                        raise DownloadCancelled("已停止读取店铺商品")
+                    state.qianniu_products.update(stage="ready", expires=time.monotonic() + SHOP_CONFIRM_SECONDS,
+                                                  **products)
+                return
+            if action in {"/api/qianniu/categories", "/api/qianniu/product-template"}:
+                with QianniuDraftAdapter(config, state.stop_event) as adapter:
+                    categories = adapter.read_categories()
+                if action == "/api/qianniu/product-template":
+                    products = state.product_snapshot()
+                    if products.get("stage") != "ready" or products["task_id"] != arguments["task_id"]:
+                        raise ValueError("商品列表已失效，请重新读取")
+                    if len(categories) != 1:
+                        raise ValueError("未识别到唯一类目，请换一个模板商品")
+                with state.lock:
+                    if state.stop_event.is_set():
+                        raise DownloadCancelled("已停止读取淘宝类目")
+                    if action == "/api/qianniu/product-template":
+                        state.qianniu_categories.update(url=config.qianniu_publish_url)
+                    if config.qianniu_save_target == "warehouse" and len(categories) == 1:
+                        warehouse_categories[config.qianniu_shop_name.strip(), config.qianniu_publish_url] = categories[0]
+                    state.qianniu_categories.update(stage="ready", items=categories)
                 return
             if action == "/api/qianniu/login":
                 def detected_shop(progress):
@@ -1992,7 +2233,8 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                     logging.info("夸克扫码登录成功，API Cookie 已保存在本机")
                     return
                 from .quark_browser import login_and_inspect
-                login_and_inspect(config.quark_folder_url, config.quark_browser_profile, config.browser_executable_path)
+                login_and_inspect(config.quark_folder_url or QUARK_LOGIN_URL, config.quark_browser_profile,
+                                  config.browser_executable_path)
                 logging.info("夸克登录流程结束")
                 return
             if action == "/api/quark-cli-login":
@@ -2109,6 +2351,12 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             for item in candidates:
                 logging.info("%s status=%s share=%s warnings=%s", item.candidate_id, item.status, item.share_url, item.warnings)
         except DownloadCancelled:
+            if action == "/api/qianniu/products":
+                with state.lock:
+                    state.qianniu_products.update(stage="cancelled", items=[], error="已停止读取店铺商品")
+            elif action in QIANNIU_LOOKUPS:
+                with state.lock:
+                    state.qianniu_categories.update(stage="cancelled", error="已停止" + QIANNIU_LOOKUPS[action])
             if action == "/api/quark-login" and config.upload_provider == "quark_api":
                 with state.lock:
                     state.quark_login.update(stage="cancelled", message="夸克登录已取消，原 Cookie 已保留")
@@ -2129,6 +2377,12 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
             else:
                 logging.info("任务已停止")
         except Exception as exc:
+            if action == "/api/qianniu/products":
+                with state.lock:
+                    state.qianniu_products.update(stage="failed", items=[], error=str(exc))
+            elif action in QIANNIU_LOOKUPS:
+                with state.lock:
+                    state.qianniu_categories.update(stage="failed", error=str(exc))
             if action == "/api/quark-login" and config.upload_provider == "quark_api":
                 with state.lock:
                     state.quark_login.update(stage="failed", message="夸克登录未完成，请重试；原 Cookie 已保留")
@@ -2160,11 +2414,17 @@ def start_web_ui(config_path: str | Path, host: str = "127.0.0.1", port: int = 8
                 try:
                     if requested_uploads and not state.stop_event.is_set():
                         ready = []
+                        bundles = {}
                         for identity in sorted(requested_uploads):
                             task = transfers.get(identity)
                             if task["download_status"] != "completed" or task["upload_status"] != "waiting":
                                 continue
-                            if re.search(r"(?:[._\- ]?part)[._\- ]?\d+(?=\.(?:zip|rar)$)", task["filename"], re.I):
+                            scope = source_scope(task["chat"], task.get("topic_id", 0))
+                            if scope not in bundles:
+                                bundles[scope] = catalog.pending_bundles(
+                                    scope, exclude_forwarded_posts=config.exclude_forwarded_posts)
+                            if (archive_parts(task["filename"])[1] is not None
+                                    or (task.get("message_id"), task["filename"]) in bundles[scope]):
                                 logging.warning("分卷素材需整组核对，跳过自动上传：%s", task["filename"])
                                 continue
                             ready.append(identity)

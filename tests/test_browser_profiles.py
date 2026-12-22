@@ -11,6 +11,38 @@ import pytest
 from xianyu_pipeline import browser_profiles as profiles
 
 
+def test_browser_detection_prefers_registered_chrome_and_falls_back_to_installed_edge(tmp_path, monkeypatch):
+    for key in ("LOCALAPPDATA", "ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        monkeypatch.setenv(key, str(tmp_path))
+    chrome = tmp_path / "Custom Browser" / "chrome.exe"
+    edge = tmp_path / "Microsoft/Edge/Application/msedge.exe"
+    chromium = tmp_path / "Chromium/Application/chrome.exe"
+    broken = tmp_path / "Google/Chrome/Application/chrome.exe"
+    for path in (chrome, edge, chromium, broken):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"MZ")
+
+    def version(path):
+        if path == broken:
+            raise ValueError("no PE version")
+        return (120, 0, 1, 2)
+
+    monkeypatch.setattr(profiles, "executable_version", version)
+    monkeypatch.setattr(profiles, "_registered_paths", lambda filename: {
+        "chrome.exe": [str(edge), f'"{chrome}" --flag', f'"{chrome}"', str(chrome)],
+        "msedge.exe": [str(tmp_path / "missing/msedge.exe")],
+    }.get(filename, []))
+    assert profiles.detect_browsers() == [
+        {"name": name, "path": str(path.resolve()), "version": "120.0.1.2"}
+        for name, path in (("Google Chrome", chrome), ("Microsoft Edge", edge), ("Chromium", chromium))
+    ]
+    chrome.unlink()
+    assert profiles.detect_browsers()[0]["name"] == "Microsoft Edge"
+    edge.unlink()
+    chromium.unlink()
+    assert profiles.detect_browsers() == []
+
+
 @pytest.fixture
 def selection(tmp_path, monkeypatch):
     executable = tmp_path / "chrome.exe"

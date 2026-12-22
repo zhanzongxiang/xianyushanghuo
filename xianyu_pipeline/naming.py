@@ -12,6 +12,7 @@ from threading import Event
 import httpx
 
 from .browser_download import DownloadCancelled
+from .model_grouping import PART_TOKEN
 
 
 TERMS = {
@@ -28,7 +29,7 @@ NAMES = {
     "steins gate": "命运石之门", "steins;gate": "命运石之门", "steinsgate": "命运石之门",
     "kurisu makise": "牧濑红莉栖", "makise kurisu": "牧濑红莉栖",
 }
-TOKENS = re.compile(r"(?i)(?<![a-z0-9])(?:part[._ -]?\d+|v\d+(?:\.\d+)*|1[:_-]\d+|stl|obj|fbx|3mf)(?![a-z0-9])")
+TOKENS = re.compile(rf"(?i)(?:{PART_TOKEN}|(?<![a-z0-9])(?:v\d+(?:\.\d+)*|1[:_-]\d+|stl|obj|fbx|3mf))(?![a-z0-9])")
 CJK = re.compile(r"[\u3400-\u9fff]")
 ENGLISH = re.compile(r"[a-zA-Z][a-zA-Z0-9]*(?:['’-][a-zA-Z0-9]+)*")
 

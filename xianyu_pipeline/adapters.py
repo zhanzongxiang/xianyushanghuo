@@ -29,7 +29,7 @@ from .browser_profiles import launch_browser_context
 from .download_scheduler import DownloadScheduler
 from .download_diagnostics import DownloadTrace
 from .download_resume import DownloadCheckpoint
-from .model_grouping import annotate_model_groups, model_group_info
+from .model_grouping import annotate_model_groups, archive_parts, model_group_info
 from .runtime import telegram_crypto_backend
 from .telegram_sources import message_topic_id, source_scope
 
@@ -703,12 +703,8 @@ class TelethonTelegramAdapter:
     @staticmethod
     def _series_info(filename: str) -> tuple[str, str, int | None]:
         """Return a stable series key/name/index for split archive volumes."""
-        stem = Path(filename).stem
-        match = re.search(r"(?:[._\- ]?part)[._\- ]?(\d+)$", stem, re.I)
-        if not match:
-            return stem.casefold(), stem, None
-        base = stem[:match.start()].rstrip(" ._-" )
-        return base.casefold(), base, int(match.group(1))
+        base, index, _ = archive_parts(filename)
+        return base.casefold(), base, index
 
     @staticmethod
     def _model_group_info(filename: str) -> tuple[str, str, str, list[str]]:
@@ -716,18 +712,6 @@ class TelethonTelegramAdapter:
 
     @classmethod
     def _annotate_series(cls, rows: list[dict]) -> None:
-        groups: dict[str, list[dict]] = {}
-        for row in rows:
-            key, name, index = cls._series_info(str(row.get("filename", "")))
-            row["series_key"] = key
-            row["series_name"] = name
-            row["series_index"] = index
-            groups.setdefault(key, []).append(row)
-        for members in groups.values():
-            is_series = len(members) > 1 or any(item.get("series_index") is not None for item in members)
-            for item in members:
-                item["series"] = is_series
-                item["series_total"] = len(members) if is_series else 1
         annotate_model_groups(rows)
 
     def _is_channel_post(self, message) -> bool:
@@ -1648,6 +1632,8 @@ class TelethonTelegramAdapter:
             if not force and len(pending_rows) < 10 and time.monotonic() - last_publish < 0.5:
                 return
             if on_page is not None:
+                # The catalog recomputes across pages after merging these rows.
+                self._annotate_series(pending_rows)
                 on_page({"messages": [dict(row) for row in pending_rows],
                          "oldest_scanned_id": oldest, "has_more": has_more})
             pending_rows.clear()
@@ -1739,7 +1725,6 @@ class TelethonTelegramAdapter:
                                    "cover_status": "ready" if cover else "pending",
                                    "forwarded": bool(getattr(message, "fwd_from", None))}
                             rows.append(row)
-                            self._annotate_series(rows)
                             pending_rows.append(row)
                             if cover:
                                 report(processed=progress["processed"] + 1, ready=progress["ready"] + 1,
@@ -1885,6 +1870,7 @@ class TelethonTelegramAdapter:
             report(stage="completed")
             logging.info("频道消息扫描: 检查=%d, ZIP/RAR=%d, 更早游标=%d",
                          scanned, len(rows), oldest)
+            self._annotate_series(rows)
             return {"messages": rows, "oldest_scanned_id": oldest,
                     "has_more": has_more}
         finally:

@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .models import utc_now
+from .product_delivery import binding, members, product_format, product_name, require_source, same_upload, versions
 from .workbench import image_type
 
 EDIT_FIELDS = {"title", "price", "stock", "category", "format", "variant", "description", "image_indices"}
@@ -98,25 +99,44 @@ class ProductDraftStore:
                 raise ValueError("商品草稿不存在，或属于其他设备")
             return copy.deepcopy(self.rows[identity])
 
-    def create(self, task: dict, config) -> dict:
-        if (task.get("remote_device") or task.get("record_removed_at")
-                or task.get("upload_status") != "completed" or not task.get("share_url")
-                or task.get("upload_provider") not in {"quark_api", "quark_browser", "quark_cli"}):
-            raise ValueError("请选择本机已上传夸克并取得分享链接的素材")
+    def commit(self, updated):
+        with self.lock:
+            previous = self.rows
+            self.rows = {**previous, **updated}
+            try:
+                self.flush()
+            except Exception:
+                self.rows = previous
+                raise
+
+    def create(self, task: dict, config, *, group=None, template=None) -> dict:
+        tasks = group or [task]
+        for source in tasks:
+            require_source(source)
         shop = config.qianniu_shop_name.strip()
-        identity = hashlib.sha256(f"{shop}:{task['id']}".encode()).hexdigest()[:24]
+        keys = sorted(t["id"] for t in tasks)
+        identity = hashlib.sha256(f"{shop}:{':'.join(keys)}".encode()).hexdigest()[:24]
         with self.lock:
             existing = next((row for row in self.rows.values()
-                             if row["task_id"] == task["id"] and row["shop_name"] == shop), None)
+                             if row["shop_name"] == shop and sorted(m["task_id"] for m in members(row)) == keys), None)
             if existing:
+                if len(tasks) == 1:
+                    self.sync_link(task)
                 return self.get(existing["id"])
             if identity in self.rows:
-                # A repeated upload or link recovery must not overwrite editorial work.
-                return self.get(identity)
-            title = Path(task.get("remote_filename") or task.get("rename_target") or task["filename"]).stem
+                # A previous single-file product may now contain additional versions.
+                identity = hashlib.sha256(f"single:{shop}:{task['id']}".encode()).hexdigest()[:24]
+                if identity in self.rows:
+                    raise DraftConflict("已有关联商品，请先核对交付版本")
+            title = product_name(tasks)
+            if template:
+                title = template["prefix"] + title + template["suffix"]
             title = re.sub(r"[\r\n\t]+", " ", title).strip()[:60]
             images = []
-            for value in task.get("image_paths", [])[:10]:
+            paths = dict.fromkeys(p for item in tasks for p in item.get("image_paths", []))
+            for value in paths:
+                if len(images) >= 10:
+                    break
                 source = Path(value)
                 if not image_type(source):
                     continue
@@ -125,23 +145,28 @@ class ProductDraftStore:
                 target.parent.mkdir(exist_ok=True)
                 if not target.exists():
                     shutil.copyfile(source, target)
-                images.append(str(target.resolve()))
+                if str(target.resolve()) not in images:
+                    images.append(str(target.resolve()))
+            file_format = product_format(tasks, config.qianniu_default_format)
             description = config.qianniu_default_description.replace("{title}", title).replace(
-                "{filename}", task["filename"]).replace("{format}", config.qianniu_default_format)
+                "{filename}", "\n".join(t["filename"] for t in tasks)).replace("{format}", file_format)
             now = utc_now()
             row = dict(id=identity, task_id=task["id"], shop_name=config.qianniu_shop_name.strip(),
                        filename=task["filename"], chat=task.get("chat", ""), message_id=task.get("message_id", 0),
-                       source_url=task.get("source_url", ""), share_url=task["share_url"],
+                       source_url=task.get("source_url", ""), share_url=task["share_url"] if len(tasks) == 1 else "",
+                       members=[binding(t) for t in tasks],
                        upload_remote_fid=task.get("upload_remote_fid", ""), title=title,
                        price=config.qianniu_default_price, stock=config.qianniu_default_stock,
-                       category=config.qianniu_default_category, format=config.qianniu_default_format,
-                       variant=config.qianniu_default_variant, description=description[:12000],
+                       category=config.qianniu_default_category, format=file_format,
+                       variant=(versions(tasks) if len(tasks) > 1 else config.qianniu_default_variant)[:200],
+                       description=description[:12000],
                        image_paths=images, image_indices=list(range(min(len(images), 5))),
                        status="editing", error="", remote_url="", saved_at="", confirmed_by="",
                        revision=1, created_at=now, updated_at=now)
+            if template:
+                row["preset"] = template["destination"]
             row["status"] = "editing" if missing_fields(row) else "ready"
-            self.rows[identity] = row
-            self.flush()
+            self.commit({identity: row})
             return copy.deepcopy(row)
 
     def bind_unassigned_shop(self, name: str) -> int:
@@ -149,27 +174,21 @@ class ProductDraftStore:
             raise ValueError("目标店铺名称无效")
         name = name.strip()
         with self.lock:
-            assigned = {row["task_id"] for row in self.rows.values() if row["shop_name"] == name}
+            assigned = {m["task_id"] for row in self.rows.values() if row["shop_name"] == name for m in members(row)}
             updated = {}
             for identity, original in self.rows.items():
                 if (original.get("shop_name") or original["status"] in {"saving", "saved", "pending"}
-                        or original.get("remote_url") or original["task_id"] in assigned):
+                        or original.get("remote_url") or any(m["task_id"] in assigned for m in members(original))):
                     continue
                 row = copy.deepcopy(original)
                 row.update(shop_name=name, revision=row["revision"] + 1, updated_at=utc_now())
                 updated[identity] = row
-                assigned.add(row["task_id"])
-            previous = self.rows
-            self.rows = {**self.rows, **updated}
-            try:
-                if updated:
-                    self.flush()
-            except Exception:
-                self.rows = previous
-                raise
+                assigned.update(m["task_id"] for m in members(row))
+            if updated:
+                self.commit(updated)
             return len(updated)
 
-    def edit(self, identity: str, revision: int, values: dict) -> dict:
+    def edited(self, identity: str, revision: int, values: dict) -> dict:
         with self.lock:
             row = self.get(identity)
             if type(revision) is not int or row["revision"] != revision:
@@ -196,9 +215,29 @@ class ProductDraftStore:
                 row[key] = value
             row.update(status="editing" if missing_fields(row) else "ready", error="",
                        revision=row["revision"] + 1, updated_at=utc_now())
-            self.rows[identity] = row
-            self.flush()
+            return row
+
+    def edit(self, identity: str, revision: int, values: dict) -> dict:
+        with self.lock:
+            row = self.edited(identity, revision, values)
+            self.commit({identity: row})
             return copy.deepcopy(row)
+
+    def sync_link(self, task):
+        """Keep stored snapshots current without invalidating an open editorial form."""
+        require_source(task)
+        with self.lock:
+            updates = {}
+            for row in self.rows.values():
+                if len(members(row)) != 1 or row["task_id"] != task["id"]:
+                    continue
+                member = members(row)[0]
+                if not same_upload(member, task):
+                    continue
+                if row.get("share_url") != task["share_url"]:
+                    updates[row["id"]] = dict(row, share_url=task["share_url"], updated_at=utc_now())
+            if updates:
+                self.commit(updates)
 
     def update_status(self, identity: str, status: str, **values):
         if status not in DRAFT_STATUSES or set(values) - {

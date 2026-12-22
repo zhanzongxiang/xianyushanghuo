@@ -37,9 +37,9 @@ $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath $OutputRoot) {
     throw "Build directory already exists. Choose a new -OutputRoot: $OutputRoot"
 }
-$backendName = 'XianYuMaterialPipeline_v68_sync_safety_backend'
-$desktopOutput = Join-Path $OutputRoot 'XianYuMaterialDesktop_v68_installer'
-$version = (Get-Content -LiteralPath (Join-Path $desktop 'package.json') -Raw | ConvertFrom-Json).version
+$backendName = 'XianYuMaterialPipeline_v69_product_workflow_backend'
+$desktopOutput = Join-Path $OutputRoot 'XianYuMaterialDesktop_v69_installer'
+$version = (Get-Content -LiteralPath (Join-Path $desktop 'package.json') -Encoding UTF8 -Raw | ConvertFrom-Json).version
 $installer = Join-Path $desktopOutput "XianYuMaterialDesktop-Setup-$version.exe"
 if ($BackendDir -and -not (Test-Path -LiteralPath (Join-Path $BackendDir "$backendName.exe") -PathType Leaf)) {
     throw "Missing $backendName.exe in -BackendDir: $BackendDir"

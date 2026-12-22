@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from xianyu_pipeline.config import PipelineConfig
+from xianyu_pipeline.qianniu_browser import QianniuDraftAdapter, QianniuSessionError
 from xianyu_pipeline.qianniu_warehouse import (
     TaobaoWarehouseAdapter, square_images, validate_publish_url, warehouse_receipt, warehouse_submission,
 )
@@ -115,6 +116,44 @@ def browser():
         browser = pw.chromium.launch(executable_path=str(DEFAULT_BROWSER), headless=True)
         yield browser
         browser.close()
+
+
+def test_read_taobao_categories_without_modifying_the_form(browser, monkeypatch):
+    from check_workbench_ui import DEFAULT_BROWSER
+    context = browser.new_context(offline=True)
+    requests = []
+    html = """<meta charset="utf-8">
+      <div class="UserArea_accountWrap__test"><div id="shop" class="UserArea_shopName__test">离线测试店</div></div>
+      <div id="sell-field-category">当前类目<br>玩具 &gt;&gt; 积木模型<br>切换类目</div>
+      <select id="category" onchange="fetch('/change')">
+        <option value="">请选择</option><option disabled>不可选</option><option hidden>隐藏</option>
+        <option value="1">玩具</option><option value="2">模型</option></select>
+      <button onclick="fetch('/submit')">提交宝贝信息</button>"""
+
+    def respond(route):
+        requests.append((route.request.method, route.request.url))
+        route.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+    context.route("**/*", respond)
+    monkeypatch.setattr(QianniuDraftAdapter, "new_page", lambda self: context.new_page())
+    config = PipelineConfig(qianniu_publish_url=URL, qianniu_shop_name="离线测试店", qianniu_save_target="warehouse",
+                            browser_executable_path=str(DEFAULT_BROWSER))
+    try:
+        stop = threading.Event()
+        assert QianniuDraftAdapter(config, stop).read_categories() == ["玩具 >> 积木模型"]
+        custom = replace(config, qianniu_save_target="draft", qianniu_form_selectors={"shop": "#shop", "category": "#category"})
+        assert QianniuDraftAdapter(custom, stop).read_categories() == ["玩具", "模型"]
+        with pytest.raises(QianniuSessionError, match="店铺"):
+            QianniuDraftAdapter(replace(config, qianniu_shop_name="其他店铺"), stop).read_categories()
+        html = html.replace("<br>切换类目", "<br>另一个 >> 类目")
+        with pytest.raises(ValueError, match="不明确"):
+            QianniuDraftAdapter(config, stop).read_categories()
+        html = html.replace(">玩具</option>", ">模型</option>")
+        with pytest.raises(ValueError, match="同名类目"):
+            QianniuDraftAdapter(custom, stop).read_categories()
+        assert requests == [("GET", URL)] * 5 and not context.pages
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('checked,body_change,expected', [

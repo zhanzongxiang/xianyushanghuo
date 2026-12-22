@@ -175,7 +175,7 @@ class TransferStore:
                                   "naming_source", "naming_note", "naming_error", "naming_status",
                                   "naming_quality", "naming_untranslated",
                                   "remote_filename", "rename_target", "rename_pending_name"} - {
-                key for key in task if key.startswith(("upload_", "cloud_delete"))}
+                key for key in task if key.startswith(("upload_", "cloud_delete", "share_"))}
             values = {key: value for key, value in event.items() if key in allowed}
             if not values.get("image_paths") and task.get("image_paths"):
                 for key in ("image_paths", "image_source", "image_message_ids", "image_group_id"):
@@ -227,6 +227,9 @@ class TransferStore:
         with self.lock:
             if identity not in self.tasks:
                 raise ValueError("任务不存在")
+            if "share_url" in values and values["share_url"] != self.tasks[identity].get("share_url"):
+                values.setdefault("share_created_at", "")
+                values.setdefault("share_expire_days", None)
             self.tasks[identity].update(values, updated_at=utc_now())
             self.flush()
 

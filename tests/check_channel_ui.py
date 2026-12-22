@@ -373,6 +373,7 @@ def check_cloud_delete(page, address: str, result_dir: Path, unique: str, label:
         dialog.accept() if accept else dialog.dismiss()
 
     page.route("**/api/cloud-delete", delete)
+    page.route("**/api/drafts/associations", lambda route: route.fulfill(json={"items": []}))
     for view in ("download", "upload", "history"):
         page.goto(base + f"/?view={view}")
         page.wait_for_function("document.getElementById('nav-library').textContent === '4'")
@@ -391,6 +392,7 @@ def check_cloud_delete(page, address: str, result_dir: Path, unique: str, label:
     row = page.locator("[data-task-id='delete-fixture']")
     page.once("dialog", lambda dialog: confirm(dialog, False))
     row.locator(".row-delete-cloud").click()
+    page.wait_for_function("!document.querySelector('.row-delete-cloud:not([hidden])').disabled")
     assert not requests
     assert "中文模型.rar" in confirmations[-1] and "本地文件和任务记录将保留" in confirmations[-1]
     row.locator(".task-title").click()

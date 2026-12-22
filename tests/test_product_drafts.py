@@ -67,6 +67,109 @@ def warehouse_batch(app):
     return {"entries": [{"id": row["id"], "revision": row["revision"]} for row in rows]}
 
 
+def test_drafts_explain_template_requirements_before_starting_a_browser(app):
+    assert app.post("/api/drafts/template", {"qianniu_save_target": "draft"})[0] == 200
+    assert set(app.get("/api/drafts")[1]["template_issues"]) == {"url", "selectors"}
+    incomplete = {**TEMPLATE, "qianniu_form_selectors": {**TEMPLATE["qianniu_form_selectors"], "success": " "}}
+    assert app.post("/api/drafts/template", incomplete)[0] == 200
+    assert set(app.get("/api/drafts")[1]["template_issues"]) == {"selectors"}
+    assert app.post("/api/drafts/template", TEMPLATE)[0] == 200
+    assert not app.get("/api/drafts")[1]["template_issues"]
+    assert app.post("/api/drafts/template", {"qianniu_save_target": "warehouse"})[0] == 200
+    assert set(app.get("/api/drafts")[1]["template_issues"]) == {"url"}
+    assert app.post("/api/drafts/template", WAREHOUSE)[0] == 200
+    assert not app.get("/api/drafts")[1]["template_issues"]
+    assert not app.workers
+
+
+def test_category_lookup_is_read_only_and_mutually_exclusive(app, monkeypatch):
+    _, row = imported(app)
+    original = app.config_path.read_bytes()
+    request = {"target": "warehouse", "url": WAREHOUSE["qianniu_publish_url"],
+               "shop": row["shop_name"], "selectors": {}}
+    for change in ({"shop": ""}, {"shop": []}, {"target": []}, {"url": "https://other.test/"},
+                   {"url": TEMPLATE["qianniu_publish_url"]}, {"target": "draft"}, {"selectors": {"save": "button"}}):
+        assert app.post("/api/qianniu/categories", {**request, **change})[0] == 400
+    assert not app.workers
+
+    def read(self):
+        assert self.config.qianniu_publish_url == request["url"]
+        return ["玩具 >> 模型"]
+
+    monkeypatch.setattr(web_ui.QianniuDraftAdapter, "read_categories", read)
+    status, started = app.post("/api/qianniu/categories", request)
+    assert status == 200
+    assert app.post("/api/qianniu/login")[0] == 409
+    assert app.get("/api/drafts")[1]["qianniu_categories"]["stage"] == "reading"
+    app.run()
+    assert app.get("/api/drafts")[1]["qianniu_categories"] == {
+        "task_id": started["task_id"], "stage": "ready", "items": ["玩具 >> 模型"]}
+    status, again = app.post("/api/qianniu/categories", request)
+    assert status == 200 and again["task_id"] != started["task_id"]
+    assert app.post("/api/stop", {"task_id": again["task_id"], "action": "qianniu/categories"})[0] == 200
+    app.run()
+    stopped = app.get("/api/drafts")[1]
+    assert stopped["qianniu_categories"]["stage"] == "cancelled" and not stopped["qianniu_categories"]["items"]
+    assert stopped["drafts"] == [row] and app.config_path.read_bytes() == original
+
+
+def test_shop_products_are_temporary_and_only_selected_rows_can_supply_a_template(app, monkeypatch):
+    _, row = imported(app)
+    original = app.config_path.read_bytes()
+    request = {"shop": row["shop_name"], "page": 2}
+    listing = "/api/qianniu/products"
+    verify = "/api/qianniu/product-template"
+    for change in ({"page": True}, {"page": 0}, {"page": 501}, {"shop": []}, {"shop": ""}, {"url": "invalid"}):
+        assert app.post(listing, {**request, **change})[0] == 400
+    assert not app.workers
+
+    def read(adapter, number, progress):
+        assert adapter.config.qianniu_shop_name == request["shop"] and number == 2
+        progress("waiting")
+        assert app.get("/api/drafts")[1]["qianniu_products"]["stage"] == "waiting"
+        return {"items": [{"id": "123456", "title": "离线模型"}], "has_more": True}
+
+    def category(adapter):
+        assert adapter.config.qianniu_publish_url == WAREHOUSE["qianniu_publish_url"]
+        assert adapter.config.qianniu_save_target == "warehouse"
+        return ["玩具 >> 积木模型"]
+
+    monkeypatch.setattr(web_ui, "read_products", read)
+    monkeypatch.setattr(web_ui.QianniuDraftAdapter, "read_categories", category)
+    status, started = app.post(listing, request)
+    assert status == 200 and app.post("/api/qianniu/login")[0] == 409
+    app.run()
+    products = app.get("/api/drafts")[1]["qianniu_products"]
+    assert products["stage"] == "ready" and products["has_more"] and products["page"] == 2
+    selection = {"task_id": started["task_id"], "shop": request["shop"], "item_id": "123456"}
+    for change in ({"item_id": "987654"}, {"item_id": []}, {"task_id": ""}, {"shop": "其他店"}, {"url": "x"}):
+        assert app.post(verify, {**selection, **change})[0] == 400
+    assert not app.workers
+    status, check = app.post(verify, selection)
+    assert status == 200 and app.post(listing, request)[0] == 409
+    app.run()
+    snapshot = app.get("/api/drafts")[1]
+    assert snapshot["qianniu_categories"] == {
+        "task_id": check["task_id"], "source": started["task_id"], "item_id": "123456",
+        "stage": "ready", "items": ["玩具 >> 积木模型"], "url": WAREHOUSE["qianniu_publish_url"]}
+    assert snapshot["drafts"] == [row] and app.config_path.read_bytes() == original
+    app.state.qianniu_products["expires"] = time.monotonic() - 1
+    assert app.post(verify, selection)[0] == 400
+    expired = app.get("/api/drafts")[1]["qianniu_products"]
+    assert expired["stage"] == "expired" and expired["items"] == []
+    status, task = app.post(listing, request)
+    assert status == 200
+    assert app.post("/api/stop", {"task_id": task["task_id"], "action": "qianniu/products"})[0] == 200
+    app.run()
+    cancelled = app.get("/api/drafts")[1]["qianniu_products"]
+    assert cancelled["stage"] == "cancelled" and not cancelled["items"]
+    assert app.post(listing, request)[0] == 200
+    app.run()
+    assert app.post(verify, selection)[0] == 400
+    assert app.post("/api/qianniu/login")[0] == 200
+    assert not app.get("/api/drafts")[1]["qianniu_products"]
+
+
 def test_preflight_reports_each_row_and_blocks_stale_target_without_starting_a_worker(app):
     payload = warehouse_batch(app)
     entry = payload["entries"][1]
@@ -411,7 +514,8 @@ def test_local_drafts_do_not_require_shop_and_binding_preserves_edits_and_identi
     assert app.post("/api/drafts/save", {"id": row["id"], "revision": row["revision"],
                                        "values": {"title": "保留人工标题"}})[0] == 200
     assert app.post("/api/drafts/publish", {"entries": [{"id": row["id"], "revision": row["revision"] + 1}]})[0] == 400
-    assert app.post("/api/drafts/template", {"qianniu_shop_name": "识别测试店"})[0] == 200
+    status, result = app.post("/api/drafts/template", {"qianniu_shop_name": "识别测试店"})
+    assert status == 200 and result["bound_drafts"] == 1
     saved = app.get("/api/drafts")[1]["drafts"][0]
     assert saved["shop_name"] == "识别测试店" and saved["title"] == "保留人工标题"
     assert saved["id"] == row["id"] and saved["revision"] == row["revision"] + 2
@@ -461,8 +565,11 @@ def test_shop_confirmation_rejects_stale_results(app, change):
         arguments["index"] = -1
     elif change == "expired":
         app.state.qianniu_shop["detected_at"] -= 901
+        public = app.get("/api/drafts")[1]["qianniu_shop"]
+        assert public["stage"] == "expired" and not public["ticket"] and not public["candidates"]
     else:
         assert app.post("/api/drafts/template", {"qianniu_shop_name": "人工修改店铺"})[0] == 200
+        assert app.get("/api/drafts")[1]["qianniu_shop"]["stage"] == "idle"
     before = app.config_path.read_bytes()
     assert app.post("/api/qianniu/shop/confirm", arguments)[0] == 409
     assert app.config_path.read_bytes() == before

@@ -39,20 +39,46 @@ def draft_save_succeeded(text: str) -> bool:
     ) is not None
 
 
+def template_issues(config) -> dict[str, str]:
+    """Report only template requirements, without opening or probing a browser."""
+    issues = {}
+    warehouse = config.qianniu_save_target == "warehouse"
+    if not config.qianniu_publish_url:
+        issues["url"] = "淘宝复制商品页链接" if warehouse else "千牛商品发布页链接"
+    elif warehouse:
+        from .qianniu_warehouse import validate_publish_url
+        try:
+            validate_publish_url(config.qianniu_publish_url)
+        except ValueError:
+            issues["url"] = "有效的淘宝复制商品页链接（不能用原商品编辑链接）"
+    required = {"shop", "title", "price", "stock", "category", "description", "images", "save", "success"}
+    if not warehouse and any(not config.qianniu_form_selectors.get(key, "").strip() for key in required):
+        issues["selectors"] = "千牛草稿箱页面控件"
+    return issues
+
+
 def validate_adapter(config):
     if not config.qianniu_shop_name.strip():
         raise ValueError("请先登录千牛识别并确认目标店铺，或在发布模板中填写店铺名称")
     validate_browser_path(config.browser_executable_path)
-    if config.qianniu_save_target == "warehouse" and not config.qianniu_publish_url:
-        raise ValueError("请在发布模板中填写千牛的淘宝复制商品页链接")
+    issues = template_issues(config)
+    if issues:
+        raise ValueError("请在发布模板中补充：" + "、".join(issues.values()))
+    validate_qianniu_url(config.qianniu_publish_url, required=True)
+
+
+def validate_category_source(config):
+    if not config.qianniu_shop_name.strip():
+        raise ValueError("请先确认目标店铺，或手动填写店铺名称")
+    if not config.qianniu_publish_url:
+        raise ValueError("请先填写淘宝复制商品页链接或千牛商品发布页链接")
     validate_qianniu_url(config.qianniu_publish_url, required=True)
     if config.qianniu_save_target == "warehouse":
         from .qianniu_warehouse import validate_publish_url
         validate_publish_url(config.qianniu_publish_url)
-        return
-    required = {"shop", "title", "price", "stock", "category", "description", "images", "save", "success"}
-    if required - set(config.qianniu_form_selectors):
-        raise ValueError("千牛发布页面尚未适配：请在设置中配置并核验页面控件，再执行自动保存")
+    elif not all(config.qianniu_form_selectors.get(key, "").strip() for key in ("shop", "category")):
+        raise ValueError("请先在千牛页面适配中配置店铺和类目下拉框（shop、category），或手动填写类目")
+    validate_browser_path(config.browser_executable_path)
 
 
 class QianniuDraftAdapter:
@@ -91,6 +117,57 @@ class QianniuDraftAdapter:
     def check_stop(self):
         if self.stop_event.is_set():
             raise DownloadCancelled("千牛操作已停止")
+
+    def read_categories(self):
+        """Read the selected copy template or the configured publisher's native options only."""
+        from playwright.sync_api import Error
+        from .qianniu_warehouse import TaobaoWarehouseAdapter
+        validate_category_source(self.config)
+        self.check_stop()
+        page = self.new_page()
+        try:
+            page.goto(self.config.qianniu_publish_url, wait_until="domcontentloaded", timeout=45000)
+            self.check_stop()
+            if login_page(page.url):
+                raise QianniuSessionError("请先登录千牛并确认店铺，再读取类目")
+            shop = self.config.qianniu_shop_name.strip()
+            if self.config.qianniu_save_target == "warehouse":
+                adapter = TaobaoWarehouseAdapter(self.config, self.stop_event)
+                adapter.assert_template(page.url)
+                adapter.assert_shop(page, {"shop_name": shop})
+                items = [adapter.current_category(page)]
+                adapter.assert_template(page.url)
+                adapter.assert_shop(page, {"shop_name": shop})
+            else:
+                validate_qianniu_url(page.url, required=True)
+                selectors = self.config.qianniu_form_selectors
+                seller = page.locator(selectors["shop"])
+                if seller.inner_text(timeout=15000).strip() != shop:
+                    raise QianniuSessionError("发布页店铺与目标店铺不一致，请核对登录账号")
+                field = page.locator(selectors["category"])
+                field.wait_for(timeout=15000)
+                if field.evaluate("el => el.tagName") != "SELECT":
+                    raise ValueError("该发布页没有标准类目下拉框，请手动填写类目")
+                options = field.locator("option:enabled:not([hidden]):not([value=''])")
+                options.first.wait_for(state="attached", timeout=10000)
+                labels = options.evaluate_all("els => els.length > 1000 ? [] : els.map(el => el.label)")
+                items = [label for label in labels if 0 < len(label) <= 200 and label == label.strip()
+                         and not label.startswith("请选择") and all(ord(c) >= 32 for c in label)]
+                if not items:
+                    raise ValueError("类目列表为空或过长，请在千牛中核对并手动填写")
+                if len(set(items)) != len(items):
+                    raise ValueError("发布页有同名类目，无法唯一确定，请在千牛核对类目路径")
+                validate_qianniu_url(page.url, required=True)
+                if seller.inner_text(timeout=5000).strip() != shop:
+                    raise QianniuSessionError("读取期间店铺发生变化，请重新确认店铺")
+            self.check_stop()
+            return items
+        except Error as exc:
+            self.check_stop()
+            raise ValueError("无法读取淘宝类目，请检查登录状态、发布页地址和类目控件，或手动填写") from exc
+        finally:
+            if not page.is_closed():
+                page.close()
 
     def login(self, on_status=None):
         self.check_stop()
@@ -215,7 +292,7 @@ class QianniuDraftAdapter:
             value = str(row[name])
             if control.evaluate("(el) => el.tagName") == "SELECT":
                 control.select_option(label=value, timeout=10000)
-                actual = control.locator("option:checked").inner_text()
+                actual = control.locator("option:checked").evaluate("el => el.label")
             else:
                 control.fill(value, timeout=10000)
                 actual = control.evaluate("(el) => el.isContentEditable ? el.innerText : el.value")

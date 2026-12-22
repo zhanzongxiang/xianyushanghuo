@@ -1238,7 +1238,7 @@ body[data-view=messages] .notice { flex-shrink: 0; }
   gap: 12px;
   border-bottom: 1px solid var(--line);
 }
-.catalog-tabs { display: flex; gap: 22px; min-width: 0; }
+.catalog-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; min-width: 0; }
 .catalog-tabs button {
   position: relative;
   padding: 10px 2px 12px;
@@ -1432,6 +1432,18 @@ body[data-view=messages] .notice { flex-shrink: 0; }
 .model-open-button { display: flex; align-items: center; gap: 2px; padding: 4px 6px; min-height: 28px; flex-shrink: 0; font-size: 11px; color: var(--green-text); }
 .model-open-button .lucide { width: 13px; height: 13px; }
 .model-download-note, .model-version-note, #resource-version-summary { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 8px 0; }
+.channel-message .review-warning, .model-version .review-warning { color: var(--amber-text); }
+.channel-message button.review-warning { font-size: 11px; min-height: 24px; padding: 2px 0; }
+#review-files { max-height: 220px; overflow-y: auto; }
+#review-files button {
+  display: block; width: 100%; padding: 7px 9px; margin: 3px 0; font-size: 12px;
+  text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+#review-files button[aria-pressed=true] { color: var(--green-text); border-color: var(--green); background: var(--green-soft); }
+#resource-review small { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 4px; }
+.review-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.review-actions button { min-height: 30px; padding: 5px 9px; font-size: 12px; }
+.review-actions [data-review="together"] { background: var(--green-soft); color: var(--green-text); }
 .model-version { padding: 10px; margin: 10px 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-alt); min-width: 0; }
 .model-version-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .model-version-head label { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
@@ -1658,7 +1670,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px 22px;
 }
-.form-grid > label {
+.form-grid > label, #browser-path-field, #browser-custom {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1682,6 +1694,14 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   cursor: pointer;
 }
 .field-hint, .browser-info-field { color: var(--muted); font-size: 12px; }
+.browser-choice-row { display: flex; gap: 8px; }
+.browser-choice-row select { flex: 1; text-overflow: ellipsis; }
+#browser-hint { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #browser-detect span { display: none; }
+  #browser-detect { width: 38px; padding: 6px; }
+  #browser-choice { padding-inline: 6px; }
+}
 .browser-info-field {
   display: flex;
   align-items: center;
@@ -1736,6 +1756,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 }
 #config-dirty { font-size: 12px; font-weight: 600; color: var(--amber-text); margin-left: auto; }
 
+#quark-logout { margin-left: auto; }
 .quark-folder-setting { display: flex; align-items: flex-end; gap: 10px; min-width: 0; }
 .quark-folder-setting label { flex: 1; min-width: 0; }
 .quark-folder-setting button { flex-shrink: 0; }
@@ -2227,7 +2248,7 @@ body[data-view=messages] #page-subtitle { display: none; }
 .channel-toolbar { padding: 10px 0 6px; gap: 8px; }
 .channel-toolbar input, .channel-toolbar select { min-height: 34px; font-size: 12px; }
 .catalog-modes button { width: 28px; height: 28px; min-height: 28px; }
-.catalog-tabs { gap: 18px; }
+.catalog-tabs { gap: 0 18px; }
 .catalog-tabs button { padding: 7px 2px 9px; font-size: 12.5px; }
 .catalog-list-label { min-height: 34px; font-size: 11.5px; }
 

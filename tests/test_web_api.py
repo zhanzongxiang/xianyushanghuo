@@ -68,7 +68,7 @@ def test_legacy_web_config_migrates_to_api_and_browser_is_only_for_quark(ui_serv
         assert initial["download_workers"] == 4
         assert initial["download_file_concurrency"] == 2
         assert initial["telegram_crypto_backend"] in {"cryptg", "OpenSSL", "Python"}
-    for path in ("/api/config", "/api/run", "/api/telegram-api-login", "/api/quark-login", "/api/browser-check"):
+    for path in ("/api/config", "/api/run", "/api/telegram-api-login", "/api/quark-login"):
         status, response = request(url, path)
         assert status == 400
     with pytest.raises(HTTPError) as removed:
@@ -79,6 +79,7 @@ def test_legacy_web_config_migrates_to_api_and_browser_is_only_for_quark(ui_serv
     before = config.read_bytes()
     status, _ = request(url, "/api/config", {"browser_executable_path": "C:/missing.exe"}, origin="https://untrusted.example")
     assert status == 403
+    assert request(url, "/api/quark-logout", {"confirm": True}, origin="https://untrusted.example")[0] == 403
     assert config.read_bytes() == before
     executable = tmp_path / "chrome.exe"
     executable.write_bytes(b"MZ")
@@ -129,6 +130,8 @@ def test_legacy_web_config_migrates_to_api_and_browser_is_only_for_quark(ui_serv
                                           "upload_provider": "quark_browser"})[0] == 400
     assert request(url, "/api/config", {**values, "browser_executable_path": "",
                                           "upload_provider": "local"})[0] == 200
+    assert request(url, "/api/config", {"browser_executable_path": str(tmp_path / "missing.exe")})[0] == 200
+    assert request(url, "/api/browser-check")[0] == 400
 
 
 def test_download_directory_is_editable_and_invalid_paths_do_not_change_config(ui_server, tmp_path):

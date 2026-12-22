@@ -7,7 +7,7 @@ from check_channel_picker_ui import ARTIFACTS, BROWSER, assert_no_overflow, chec
 def check_login(page, fixture, origin, label, unique):
     errors, starts = [], []
     fixture.config.update(upload_provider="quark_api", quark_cookie_configured=False,
-                          browser_executable_path="")
+                          browser_executable_path="", browser_options=[])
     fixture.workbench["quark_login"] = {"stage": "idle", "message": "", "saved_at": ""}
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/**", fixture.route)
@@ -32,10 +32,44 @@ def check_login(page, fixture, origin, label, unique):
     assert "浏览器程序路径" in page.locator("#form-error").inner_text()
     assert "浏览器程序路径" in page.locator("#quark-api-login-status").inner_text()
     assert not starts
-    page.locator("#browser_executable_path").fill(str(BROWSER))
+    assert "未检测到" in page.locator("#browser-hint").inner_text()
+    choice = page.locator("#browser-choice")
+    custom = page.locator("#browser_executable_path")
+    chrome, edge = r"C:\Apps\Google\Chrome\Application\chrome.exe", r"C:\Program Files\Edge\msedge.exe"
+    fixture.config.update(browser_executable_path=chrome, browser_options=[
+        {"name": "Google Chrome", "path": chrome, "version": "123.4.5.6"},
+        {"name": "Microsoft Edge", "path": edge, "version": "124.4.5.6"},
+    ])
+    page.locator("#browser-detect").click()
+    page.wait_for_function("document.querySelector('#browser-choice').options.length === 3")
+    assert choice.input_value() == chrome and custom.is_hidden()
+    assert not fixture.posts and not page.locator("#config-dirty").inner_text()
+    assert page.locator("#form-error").is_hidden()
+    assert_no_overflow(page, label + ": browser selection overflow")
+    page.locator("#browser-path-field").screenshot(path=str(ARTIFACTS / f"browser-choice-{unique}-{label}.png"))
+    page.route("**/api/browser-check", lambda route: route.fulfill(json={"message": "OK"}))
+    with page.expect_response("**/api/browser-check"):
+        page.locator("#browser-check").click()
+    assert not fixture.posts, "Checking the default browser must not post configuration"
+    choice.select_option(edge)
+    page.locator("#draft-login-settings").click()
+    page.locator("#dt-error").wait_for(state="visible")
+    assert "保存配置" in page.locator("#dt-error").inner_text() and not fixture.posts
+    page.keyboard.press("Escape")
+    page.locator("#save-config").click()
+    page.wait_for_function("document.getElementById('config-dirty').textContent === ''")
+    assert fixture.posts[-1][1]["browser_executable_path"] == edge
+    assert choice.input_value() == edge and custom.is_hidden()
+    choice.select_option("")
+    custom.fill(str(BROWSER))
+    page.locator("#browser-detect").click()
+    page.wait_for_function("!document.querySelector('#browser-detect').disabled")
+    assert custom.is_visible() and custom.input_value() == str(BROWSER)
+    assert page.locator("#config-dirty").inner_text()
     page.locator("#save-config").click()
     page.wait_for_function("document.getElementById('config-dirty').textContent === ''")
     assert fixture.posts[-1][0] == "/api/config"
+    assert fixture.posts[-1][1]["browser_executable_path"] == str(BROWSER)
     assert "quark_cookie" not in fixture.posts[-1][1]
     saved_count = len(fixture.posts)
     page.locator("#quark-api-login").click()
@@ -43,6 +77,7 @@ def check_login(page, fixture, origin, label, unique):
     assert starts == [{}]
     assert len(fixture.posts) == saved_count, "Login with saved settings must not rewrite the full config"
     assert page.locator("#quark-api-login").is_disabled()
+    assert page.locator("#quark-logout").is_disabled()
     assert page.locator("#save-config").is_disabled()
     assert page.locator("#stop").is_visible()
     assert page.locator("#quark-api-login-status").get_attribute("aria-busy") == "true"
@@ -96,6 +131,17 @@ def check_login(page, fixture, origin, label, unique):
     assert page.locator("#quark-api-login").is_enabled()
     assert page.locator("#quark-api-login-status").get_attribute("aria-busy") == "false"
     assert all(path in {"/api/config", "/api/stop"} for path, _ in fixture.posts)
+    page.route("**/api/quark-logout", lambda route: route.fulfill(status=409, json={"message": "请等待任务结束"}))
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#quark-logout").click()
+    page.wait_for_function("document.activeElement.id === 'quark-logout' && document.querySelector('#errors').textContent.includes('请等待任务结束')")
+    assert page.locator("#quark_cookie").input_value() == "********"
+    page.locator("#upload_provider").select_option("quark_browser")
+    assert page.locator("#quark-login").is_visible() and page.locator("#quark-logout").is_visible()
+    assert page.locator("#quark-api-login").is_hidden() and page.locator("#quark-api-login-status").is_hidden()
+    assert_no_overflow(page, label + ": Quark web login overflow")
+    page.locator("#upload_provider").select_option("quark_cli")
+    assert page.locator("#quark-logout").is_hidden()
     assert not errors, errors
     print(f"{label}: login feedback, saved config, validation and API errors, masking, unsaved edits, cancel and retry PASS")
 

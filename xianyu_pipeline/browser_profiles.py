@@ -6,15 +6,71 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from ctypes import wintypes
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 from .runtime import validate_browser_path
 
 METADATA = "pipeline-browser.json"
+
+
+def _registered_paths(filename: str) -> Iterator[str]:
+    if os.name != "nt":
+        return
+    import winreg
+
+    key = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{filename}"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as entry:
+                    value, kind = winreg.QueryValueEx(entry, "")
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                    yield value
+            except OSError:
+                continue
+
+
+def _browser_candidates(filename: str, folders: tuple[str, ...]) -> Iterator[Path]:
+    for value in _registered_paths(filename):
+        path = Path(os.path.expandvars(value.strip().strip('"')))
+        if path.name.lower() == filename:
+            yield path
+    for key in ("LOCALAPPDATA", "ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        if root := os.environ.get(key):
+            for folder in folders:
+                yield Path(root) / folder / filename
+                if filename == "chromium.exe":
+                    yield Path(root) / folder / "chrome.exe"
+
+
+def detect_browsers() -> list[dict[str, str]]:
+    """Discover local installations in preference order without launching any browser."""
+    browsers = []
+    seen: set[Path] = set()
+    for name, filename, folders in (
+        ("Google Chrome", "chrome.exe", ("Google/Chrome/Application", "Google/Chrome/Bin")),
+        ("Microsoft Edge", "msedge.exe", ("Microsoft/Edge/Application",)),
+        ("Chromium", "chromium.exe", ("Chromium/Application", "Chromium")),
+    ):
+        for path in _browser_candidates(filename, folders):
+            if not path.is_absolute() or path.drive.startswith("\\\\") or path in seen:
+                continue
+            try:
+                executable = validate_browser_path(str(path))
+                if executable in seen:
+                    continue
+                if executable.drive.startswith("\\\\") or executable.name.lower() != path.name.lower():
+                    continue
+                version = executable_version(executable)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            seen.add(executable)
+            browsers.append({"name": name, "path": str(executable), "version": version_text(version)})
+    return browsers
 
 
 def parse_version(value: str) -> tuple[int, int, int, int]:
@@ -172,13 +228,11 @@ def launch_browser_context(playwright, base_dir: Path, browser_path: str, *, hea
     lease = ProfileLease(profile.directory)
     try:
         write_profile_metadata(profile)
-        log_dir = profile.directory / "logs"
-        log_dir.mkdir(exist_ok=True)
-        chrome_log = log_dir / f"chromium-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}.log"
+        # Chrome 109 on Windows opens a console per subprocess with --enable-logging.
+        # Keep diagnostics in the workbench log instead.
         options = {
             "headless": headless, "accept_downloads": accept_downloads,
             "executable_path": str(profile.executable), "timeout": 30000,
-            "args": ["--enable-logging", f"--log-file={chrome_log}"],
         }
         if downloads_path is not None:
             downloads_path.mkdir(parents=True, exist_ok=True)
@@ -191,14 +245,13 @@ def launch_browser_context(playwright, base_dir: Path, browser_path: str, *, hea
         if profile.legacy_version is not None:
             logging.info("旧目录原样保留: %s; 旧目录版本=%s（不加载、不复制）",
                          base_dir.resolve(), version_text(profile.legacy_version))
-        logging.info("Chromium 诊断日志路径: %s", chrome_log)
         context = playwright.chromium.launch_persistent_context(str(profile.directory), **options)
     except Exception as exc:
         lease.close()
         logging.exception("浏览器启动失败；请核对 EXE、浏览器策略及独立目录权限")
         raise RuntimeError(
             f"浏览器启动失败（文件版本 {version_text(profile.version)}）。"
-            f"实际专用目录: {profile.directory}。旧登录目录未改动，请查看 Chromium 诊断日志。"
+            f"实际专用目录: {profile.directory}。旧登录目录未改动，请查看程序运行日志。"
         ) from exc
     context.on("close", lambda _: lease.close())
     context._pipeline_profile_dir = profile.directory

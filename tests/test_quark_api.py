@@ -106,7 +106,7 @@ def service(tmp_path, monkeypatch):
                 assert fixture.rows
                 if fixture.fail_share:
                     return httpx.Response(200, json={"status": 400, "code": 1, "message": COOKIE})
-                assert payload["fid_list"] == ["file-1"]
+                assert payload["fid_list"] == getattr(fixture, "expected_fids", ["file-1"])
                 return ok({"task_id": "share-task"})
             if path == "task":
                 if request.url.params["task_id"] == "delete-task":
@@ -165,6 +165,23 @@ def delete_bound(service, **changes):
     values = {"remote_fid": row["fid"], "size": row["size"], "md5": row["md5"], "sha1": row["sha1"]}
     values.update(changes)
     service.cloud.delete_existing(service.source.name, "folder-1", **values)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_product_link_verifies_every_fid_before_one_share_without_uploading(service, invalid):
+    service.expected_fids = ["file-1", "file-2"]
+    service.rows = [service.row(), {**service.row(), "fid": "file-2", "file_name": "second.zip"}]
+    tasks = [dict(upload_provider="quark_api", upload_target="folder-1", upload_size=r["size"],
+                  upload_filename=r["file_name"], upload_remote_fid=r["fid"], upload_md5=r["md5"])
+             for r in service.rows]
+    if invalid:
+        service.rows[1]["size"] += 1
+        with pytest.raises(quark_api.QuarkAPIError):
+            service.cloud.share_verified(tasks, "两种版本")
+    else:
+        assert service.cloud.share_verified(tasks, "两种版本") == SHARE
+    calls = [r.url.path.split("/clouddrive/")[1] for r, _ in service.calls if r.method == "POST"]
+    assert calls == ([] if invalid else ["share", "share/password"])
 
 
 def test_delete_checks_original_binding_and_waits_for_receipt_without_touching_local_file(service):
@@ -227,6 +244,13 @@ def test_delete_pending_receipt_is_resumed_without_submitting_another_delete(ser
 
 def test_delete_cannot_infer_success_from_file_missing_in_original_folder(service):
     with pytest.raises(quark_api.QuarkDeletePending, match="已移动或删除"):
+        delete_bound(service, pending=True)
+    assert not service.delete_requested
+
+
+def test_unknown_delete_receipt_does_not_repeat_mutation_for_visible_file(service):
+    service.rows = [service.row()]
+    with pytest.raises(quark_api.QuarkDeletePending, match="未重复"):
         delete_bound(service, pending=True)
     assert not service.delete_requested
 

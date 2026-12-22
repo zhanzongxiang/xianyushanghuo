@@ -41,6 +41,14 @@ class ModelFixture(harness.Fixture):
         path = route.request.url.split(self.origin, 1)[-1].split("?", 1)[0]
         if path.startswith("/api/channel-preview/"):
             route.fulfill(content_type="image/png", body=harness.avatar_png())
+        elif path == "/api/channel-parts":
+            payload = route.request.post_data_json
+            self.posts.append((path, payload))
+            assert payload["channel"] == "fixture_saved"
+            assert payload["key"] == self.catalog["messages"][0]["model_review_key"]
+            decision = payload["decision"]
+            annotate_model_groups(self.catalog["messages"], {} if decision == "auto" else {payload["key"]: decision})
+            route.fulfill(json={"message": "已保存判断"})
         elif path == "/api/channel-download":
             self.posts.append((path, route.request.post_data_json))
             route.fulfill(status=400 if self.fail_download else 200,
@@ -175,11 +183,70 @@ def check_view(page, _fixture, origin, label, unique):
     fixture.catalog["messages"] = [row for row in fixture.catalog["messages"] if row["message_id"] not in {25627, 25625}]
     annotate_model_groups(fixture.catalog["messages"])
     page.locator("#refresh").evaluate("button => button.click()")
-    page.locator('[data-message-id="25626"] [data-channel-action="inspect"]').wait_for(state="visible")
-    page.locator('[data-message-id="25626"] [data-channel-action="inspect"]').click()
+    page.locator('.channel-message[data-message-id="25626"] h2 [data-channel-action="inspect"]').click()
     assert "分卷不齐" in page.locator(".model-version-note").inner_text()
     page.locator(".resource-version-check").uncheck()
     assert page.locator("#resource-download").is_disabled()
+    page.locator("#resource-close").click()
+    # Identical names with a smaller last file do not imply real volume order.
+    fixture.catalog["messages"] = [
+        {"message_id": mid, "filename": name, "size": size * 1048576, "chat": "fixture_saved",
+         "date": "2026-12-03T01:00:00Z", "cover_status": "no_cover"}
+        for mid, name, size in [(103, "Castle.rar", 40), (102, "Castle.rar", 3000),
+                                (101, "Castle.rar", 3000), (100, "Castle v2.rar", 100),
+                                (99, "Dragon Part 1 of 3.rar", 3000), (98, "Dragon Part 3 of 3.rar", 500)]]
+    annotate_model_groups(fixture.catalog["messages"])
+    harness.refresh(page, fixture)
+    page.locator('[data-catalog-filter="review"]').click()
+    page.locator('.channel-message[data-message-id="103"]').wait_for()
+    assert page.locator(".channel-message").count() == 4
+    page.locator('.channel-message[data-message-id="99"] [data-channel-action="inspect"]').first.click()
+    assert "缺第 2 卷" in page.locator(".model-version-note").inner_text()
+    page.locator("#resource-close").click()
+    page.locator("#channel-search").fill("103")
+    page.locator(".channel-checkbox").check()
+    assert "1 个文件" in page.locator("#channel-selected-count").inner_text()
+    page.locator(".channel-message .review-warning").click()
+    assert page.locator("#review-files button").count() == 3
+    assert "最后一个较小" in page.locator("#review-reason").inner_text()
+    page.locator('[data-review-file="101"]').click()
+    assert page.locator("#resource-mid").inner_text() == "#101"
+    harness.assert_no_overflow(page, label)
+    page.screenshot(path=str(harness.ARTIFACTS / f"model-review-{label}-{unique}.png"))
+    page.locator('[data-review="together"]').click()
+    page.locator('[data-review="auto"]').wait_for()
+    assert "已确认同组" in page.locator("#review-title").inner_text()
+    assert page.locator(".model-file").count() == 3
+    assert page.locator("#channel-download-selected").is_disabled()
+    page.locator("#resource-download").click()
+    page.wait_for_function("!document.getElementById('resource-download').disabled")
+    assert sorted(fixture.posts[-1][1]["ids"]) == [101, 102, 103]
+    page.locator('[data-review="auto"]').click()
+    page.locator('[data-review="separate"]').wait_for()
+    page.locator('[data-review="separate"]').click()
+    page.locator('[data-review="auto"]').wait_for()
+    assert "已标为独立文件" in page.locator("#review-title").inner_text()
+    assert page.locator("#resource-versions-section").is_hidden()
+    page.locator("#resource-download").click()
+    page.wait_for_function("!document.getElementById('resource-download').disabled")
+    assert fixture.posts[-1][1]["ids"] == [101]
+    page.locator("#resource-close").click()
+    # Reposts of a numbered set share a model but must not expand across batches.
+    fixture.catalog["messages"] = [
+        {"message_id": mid, "filename": f"Kit.part{part}.rar", "size": 3000 * 1048576,
+         "chat": "fixture_saved", "date": "2026-12-03T01:00:00Z", "cover_status": "no_cover"}
+        for mid, part in [(103, 2), (102, 1), (52, 2), (51, 1)]]
+    annotate_model_groups(fixture.catalog["messages"])
+    harness.refresh(page, fixture)
+    kit = page.locator('.channel-message[data-message-id="103"]')
+    kit.locator(".channel-checkbox").check()
+    assert "2 个文件" in page.locator("#channel-selected-count").inner_text()
+    kit.locator('[data-channel-action="inspect"]').first.click()
+    assert "批次 #102" in page.locator('[data-version-id="102"] strong').inner_text()
+    assert "核对是否还有尾卷" in page.locator(".model-version-note").first.inner_text()
+    page.locator('[data-version-id="102"] [data-model-action="version-download"]').click()
+    page.wait_for_function("!document.querySelector('[data-version-id=\"102\"] [data-model-action=\"version-download\"]').disabled")
+    assert fixture.posts[-1][1]["ids"] == [102, 103]
     page.locator("#resource-close").click()
     harness.assert_no_overflow(page, label)
     assert not errors, errors

@@ -21,6 +21,14 @@ def test_local_terms_keep_format_version_and_parts(tmp_path):
     assert result["naming_source"] == "local"
 
 
+@pytest.mark.parametrize("token", ["Part 1 of 3", "第1卷", "分卷_2", "part02"])
+def test_volume_suffix_is_protected_even_when_attached_to_title(tmp_path, token):
+    source = f"Dragon{token}.rar"
+    assert token in translator(tmp_path).suggest(source)["chinese_filename"]
+    with pytest.raises(ValueError, match="分卷"):
+        validate_name("龙.rar", source)
+
+
 def test_custom_terms_override_builtins_and_longest_match_wins(tmp_path):
     result = translator(tmp_path, rename_glossary="Dragon Warrior=神龙战士\nBust=半身像").suggest("Dragon Warrior Bust.zip")
     assert result["chinese_filename"] == "神龙战士 半身像.zip"

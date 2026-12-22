@@ -516,9 +516,31 @@ def exercise_browser(args, root, config_path, original, tasks, api, budget):
             require(record["filename"] == FILES["arch"], "Naming changed original identity")
             require((root / "inbox" / FILES["arch"]).exists(), "Naming changed original local file")
             page.locator("#naming-close").click()
+            open_view("settings")
+            page.locator("#quark_api_timeout_seconds").fill("73")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.locator("#quark-logout").click()
+            require("/api/quark-logout" not in posts and page.locator("#quark_cookie").input_value() == "********",
+                    "Cancelling logout changed the account")
+            page.once("dialog", lambda dialog: dialog.accept())
+            with page.expect_response("**/api/quark-logout") as logout:
+                page.locator("#quark-logout").press("Enter")
+            require(logout.value.status == 200, "Confirmed logout failed")
+            page.wait_for_function("document.activeElement.id === 'quark-api-login'")
+            require(not page.locator("#quark_cookie").input_value() and
+                    page.locator("#quark_api_parent_fid").input_value() == "0", "Old Quark credentials or target visible")
+            require(page.locator("#quark_api_timeout_seconds").input_value() == "73" and
+                    page.locator("#config-dirty").inner_text(), "Logout lost an unrelated unsaved edit")
+            saved = api.json("/api/config")
+            require(not saved["quark_cookie_configured"] and saved["quark_api_parent_fid"] == "0" and
+                    saved["quark_api_timeout_seconds"] != 73, "Logout saved unrelated settings or retained credentials")
+            page.locator("#save-config").click()
+            page.wait_for_function("document.querySelector('#config-dirty').textContent === ''")
+            require("quark_cookie" not in config_posts[-1] and not api.json("/api/config")["quark_cookie_configured"],
+                    "Saving after logout restored the old Cookie")
             require(not errors, f"Browser errors: {errors}")
             require(not external, f"External requests attempted: {external}")
-            require(set(posts) <= {"/api/upload", "/api/config", "/api/names/generate", "/api/names/save", "/api/names/apply"}, f"Unexpected browser mutations: {posts}")
+            require(set(posts) <= {"/api/upload", "/api/config", "/api/quark-logout", "/api/names/generate", "/api/names/save", "/api/names/apply"}, f"Unexpected browser mutations: {posts}")
             print("PASS: local upload, validation, previews, Quark API settings, Chinese naming and desktop/mobile layouts", flush=True)
         finally:
             browser.close()

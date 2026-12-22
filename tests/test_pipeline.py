@@ -230,7 +230,7 @@ def test_uuid_download_uses_card_name_only_after_zip_validation(tmp_path: Path) 
         TelegramBrowserAdapter._verified_download(Download(archive.read_bytes()), tmp_path, "safe.zip")
 
 
-def test_launch_browser_enables_chromium_diagnostics(tmp_path: Path, monkeypatch) -> None:
+def test_visible_browser_does_not_enable_chromium_console_logging(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("xianyu_pipeline.browser_profiles.executable_version", lambda _: (142, 0, 0, 0))
     executable = tmp_path / "chrome.exe"
     executable.write_bytes(b"MZ")
@@ -243,8 +243,8 @@ def test_launch_browser_enables_chromium_diagnostics(tmp_path: Path, monkeypatch
         def launch_persistent_context(self, directory, **options):
             assert directory != str(tmp_path)
             assert Path(directory).name == "profile-142.0.0.0"
-            assert "--enable-logging" in options["args"]
-            assert options["args"][1].startswith(f"--log-file={Path(directory) / 'logs'}")
+            assert not options["headless"]
+            assert not any(arg.startswith(("--enable-logging", "--log-file")) for arg in options.get("args", []))
             assert options["executable_path"] == str(executable)
             assert options["accept_downloads"]
             return Context()

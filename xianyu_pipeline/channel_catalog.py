@@ -201,12 +201,50 @@ class ChannelCatalog:
                     if isinstance(row, dict) and isinstance(row.get("message_id"), int)
                     and row.get("cover_quality") in {"full", "preview", "document_thumbnail"} and self._cover(row)}
 
+    @staticmethod
+    def _grouped_rows(current: dict, exclude_forwarded_posts: bool) -> list[dict]:
+        rows = [dict(row) for row in current["messages"]
+                if not exclude_forwarded_posts or not row.get("forwarded", False)]
+        annotate_model_groups(rows, current.get("model_reviews"))
+        return rows
+
+    def review_parts(self, channel: str, key: str, decision: str, *, exclude_forwarded_posts: bool = False) -> None:
+        if not isinstance(key, str) or not key or decision not in ("together", "separate", "auto"):
+            raise ValueError("分包核对参数无效")
+        with self.edit():
+            current = self._current(channel)
+            rows = self._grouped_rows(current, exclude_forwarded_posts)
+            group = [row for row in rows if row["model_review_key"] == key]
+            if len(group) < 2:
+                raise ValueError("候选文件已变化，请刷新后重新核对")
+            if decision == "together" and group[0]["model_review_reason"] == "numbered":
+                raise ValueError("明确分卷请恢复自动识别")
+            reviews = current.setdefault("model_reviews", {})
+            if not isinstance(reviews, dict):
+                raise ValueError("分包核对记录异常，原缓存已保留")
+            reviews.pop(key, None)
+            if decision != "auto":
+                reviews[key] = decision
+            # Bound obsolete decisions as files fall out of the rolling catalog.
+            current["model_reviews"] = dict(list(reviews.items())[-MESSAGE_CACHE_LIMIT:])
+            write_channel_json(self._path(current["channel"]), current)
+
+    def pending_bundles(self, channel: str, *, exclude_forwarded_posts: bool = False) -> set[tuple[int, str]]:
+        """Don't auto-upload individual files from unnumbered bundles."""
+        with self.lock:
+            rows = self._grouped_rows(self._current(channel), exclude_forwarded_posts)
+            return {(row["message_id"], row["filename"]) for row in rows
+                    if row["model_part_state"] in ("candidate", "confirmed")}
+
+    def model_index(self, channel: str, *, exclude_forwarded_posts: bool = False) -> dict:
+        with self.lock:
+            rows = self._grouped_rows(self._current(channel), exclude_forwarded_posts)
+            return {(row["message_id"], row["filename"]): row for row in rows}
+
     def snapshot(self, channel: str, *, exclude_forwarded_posts: bool = False) -> dict:
         with self.lock:
             current = self._current(channel)
-            rows = copy.deepcopy([row for row in current["messages"]
-                                  if not exclude_forwarded_posts or not row.get("forwarded", False)])
-            annotate_model_groups(rows)
+            rows = self._grouped_rows(current, exclude_forwarded_posts)
             for row in rows:
                 cover = self._cover(row)
                 full = self._cover(row, full=True)
@@ -228,7 +266,7 @@ class ChannelCatalog:
                             "full_status": "failed" if not asset and item.get("full_status") == "ready" else item.get("full_status", "pending"),
                             "full_error": "本地图片缓存已失效，可重新加载" if not asset and item.get("full_status") == "ready" else item.get("full_error", "")})
                     row["full_images"] = images
-            return {**{key: value for key, value in current.items() if key != "messages"},
+            return {**{key: value for key, value in current.items() if key not in ("messages", "model_reviews")},
                     "messages": rows}
 
     def contains(self, channel: str, message_id: int, *, exclude_forwarded_posts: bool = False) -> bool:
@@ -297,6 +335,8 @@ class ChannelCatalog:
                          "oldest_scanned_id": cursor,
                          "has_more": page["has_more"] if older or not current["oldest_scanned_id"] else current["has_more"],
                          "scanned_at": utc_now()}
-            annotate_model_groups(self.data["messages"])
+            if "model_reviews" in current:
+                self.data["model_reviews"] = current["model_reviews"]
+            annotate_model_groups(self.data["messages"], current.get("model_reviews"))
             target = self._path(key)
             write_channel_json(target, self.data)

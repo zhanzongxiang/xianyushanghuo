@@ -2,20 +2,25 @@
 
 在 Windows 上按模型浏览 Telegram 频道里的不同版本和分卷，下载并校验压缩包，整理中文名称，上传夸克网盘生成分享链接。可选的云端同步让多台电脑共享业务记录和预览图。
 
-在“商品草稿”中套用模板、选择主图并检查商品资料，每批最多推送 20 件到淘宝仓库。商品入仓后保持未上架，核对商品 ID 后由你在千牛手动上架。也可选择保存千牛草稿或导出资料。桌面版内的简介见“设置 → 版本与更新”。
+在“商品草稿”中检查重复、套用店铺模板、批量编辑和预览，每批最多推送 20 件到淘宝仓库。商品入仓后保持未上架，由你在千牛手动上架。可按淘宝商品 ID 复制交付内容、筛选临期链接。夸克 API 上传的同模型不同版本可整理成一件商品，核对文件后生成统一链接。详见[整理和交付说明](../README.md#多版本商品批量整理和交付)。
+
+## v69 安装版：模型分卷核对、商品整理和交付
+
+当前构建目标为 v69（0.69.0），安装文件 `XianYuMaterialDesktop-Setup-0.69.0.exe`。
+普通客户只需下载这一个 Windows x64 EXE 完成首次安装；`.blockmap` 和 `latest.yml` 由客户端自动更新使用，客户无需手动下载。
+
+频道消息可以在“分包待核对”中确认或拆分疑似分包。新装客户端会优先选择本机 Google Chrome，在“设置 → 上传与存储”可退出夸克账号后重新登录。商品草稿可从已确认的店铺选择复制来源、读取类目，整理多版本统一分享。多版本明细、模板库和分享期限保留在原电脑。
+
+双击根目录 `build_desktop.cmd` 或运行 `build_desktop.ps1`，从当前源码生成 v69 后台和安装包。每轮输出到新的 `outputs/desktop-build-<标识>/XianYuMaterialDesktop_v69_installer/`，拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。
+升级保留原本机配置、账号及业务数据目录，继续采用任务空闲且无未保存表单时安装的规则。实际验证范围见 [本次发布说明](../docs/release-v0.69.0.md)。
 
 ## v68 安装版：同步安全与更新忙碌状态修复
 
-当前构建目标为 v68（0.68.0），安装文件 `XianYuMaterialDesktop-Setup-0.68.0.exe`。
-普通客户只需下载这一个 Windows x64 EXE 完成首次安装；`.blockmap` 和 `latest.yml` 由客户端自动更新使用，客户无需手动下载。
 保留 v67 的 Ghelper HTTP/2 转接兼容，并修复本地频道缓存损坏、头像缓存短暂不可读时误生成同步删除的问题。频道头像明确排除 Telethon 的 `ChatPhotoEmpty`，同步图片和头像采用原子写入。
 
 HTTP/2 隧道按帧与窗口转发原始字节，接收窗口随消费释放，支持并发和取消关闭；保留证书/SNI 校验、固定目标限制和安全错误文案。新增 h2、hpack、hyperframe 及其授权文件随安装包分发。
 
 浏览器 Ghelper 与本地代理仍按 Telegram 实测握手延迟自动选路，每15秒检查，新连接和重连使用最新结果，已有连接继续传输，失败自动尝试另一渠道。FlClash 内部节点仍由其自动测速策略组管理。自动更新现在会等待任务、频道请求、TDLib、夸克登录、千牛店铺识别和云同步空闲。
-
-双击根目录 `build_desktop.cmd` 或运行 `build_desktop.ps1`，从当前源码生成 v68 后台和安装包。每轮输出到新的 `outputs/desktop-build-<标识>/XianYuMaterialDesktop_v68_installer/`，拒绝覆盖同名产物。发布时同时提供 EXE、`.blockmap`、`latest.yml`，旧安装版从“版本与更新”升级。后续版本继续沿用同一安装入口，客户不需要重新选择历史版本。
-升级保留原本机配置、账号及业务数据目录，继续采用任务空闲且无未保存表单时安装的规则。实际验证范围见 [本次发布说明](../docs/release-v0.68.0.md)。
 
 ## v63 安装版：固定密码共享业务数据
 
@@ -85,8 +90,13 @@ Telegram 会话、TDLib 数据库和部分账号设置仍保存在 Windows 用�
 复制程序目录不能自动迁移这些状态。下载素材和历史记录按配置路径保存。
 不要分发使用后含有个人配置的程序目录；原始 ZIP 使用空凭证模板。
 
-夸克扫码登录、网页上传等功能仍使用单独的 Chrome/Edge；RAR 校验需要 7-Zip/UnRAR。
+当前源码中，夸克扫码、网页上传和千牛使用独立浏览器。“设置 → 浏览器与下载”会自动识别本机
+Chrome、Edge 和 Chromium，未配置时优先选择 Google Chrome。可重新检测或选择自定义路径，
+保存后生效。浏览器登录目录仍按程序路径隔离。RAR 校验需要 7-Zip/UnRAR。
 CLI 上传仍需要自行准备 CLI 及其运行环境。数据库同步默认关闭，启用时配置连接和所需隧道。
+
+夸克登录有误时，待任务结束后在“设置 → 上传与存储”点击“退出夸克账号”并确认，
+再扫码或登录夸克网页，重新选择上传目录。仅切换当前工作台的 API 和网页会话，不注销账号或删除文件。
 
 开发需要 Node.js 22.12+、项目 .venv 及 requirements.txt；在 desktop 目录运行 npm ci，
 然后 npm start。默认使用项目 .venv 和 config/test.local.json。
@@ -125,15 +135,15 @@ powershell -ExecutionPolicy Bypass -File .\build_desktop.ps1 -ElectronMirror htt
 实际桌面 EXE 离线验收和分发白名单/空配置/ZIP CRC 检查。不会拉取远程代码。
 
 每轮自动创建新的 outputs/desktop-build-日期时间-随机标识/，内含后台目录/ZIP、
-`XianYuMaterialDesktop_v68_installer/` 安装包及更新文件；结束时显示安装器和解包 EXE 路径。
+`XianYuMaterialDesktop_v69_installer/` 安装包及更新文件；结束时显示安装器和解包 EXE 路径。
 可用 -OutputRoot 指定一个尚不存在的目录；相对路径以项目根目录为基准。
 旧包和使用过的配置不移动、不覆盖，失败时保留本轮中间产物便于排查。
 
-高级用法：-BackendDir 可明确选择已有 `XianYuMaterialPipeline_v68_sync_safety_backend`，
+高级用法：-BackendDir 可明确选择已有 `XianYuMaterialPipeline_v69_product_workflow_backend`，
 此时跳过 Python 重建，所选后台可能不包含当前代码；日常构建不需要此参数。
 -ElectronCustomDir 可覆盖镜像版本目录格式，默认 {{ version }}；未指定镜像时沿用官方地址
 或现有 ELECTRON_MIRROR / ELECTRON_CUSTOM_DIR 环境变量，脚本结束后恢复环境变量。
 通过 build_desktop.cmd 调用时也可传入上述参数，结束后停留窗口并保留退出码。
 build_portable.ps1 -OutputRoot 可独立指定后台输出目录；不传时继续使用原 outputs/。
-直接调用 `node build-installer.cjs` 时，可用第二个位置参数指定安装包目录，默认仍为 `outputs/XianYuMaterialDesktop_v68_installer/`。
+直接调用 `node build-installer.cjs` 时，可用第二个位置参数指定安装包目录，默认仍为 `outputs/XianYuMaterialDesktop_v69_installer/`。
 同名产物或显式指定的构建目录存在时拒绝覆盖。

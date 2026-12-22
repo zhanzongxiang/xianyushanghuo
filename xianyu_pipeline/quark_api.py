@@ -433,7 +433,7 @@ class QuarkAPIStorageAdapter:
         self._check_stop()
         self._phase("sharing")
         self._stage("link_pending")
-        payload = {"fid_list": [fid], "title": name, "url_type": 1,
+        payload = {"fid_list": fid if isinstance(fid, list) else [fid], "title": name, "url_type": 1,
                    "expired_type": {0: 1, 7: 2, 1: 3, 30: 4}[self.share_expire_days]}
         result = self._data("POST", "share", data=payload)
         share_id = result.get("share_id")
@@ -458,6 +458,30 @@ class QuarkAPIStorageAdapter:
         self._phase("completed")
         self._stage("completed")
         return url
+
+    def share_verified(self, files: list[dict], title: str) -> str:
+        """Create a single link only after verifying every original object."""
+        if not 1 <= len(files) <= 100 or not title.strip():
+            raise ValueError("请选择 1 至 100 个交付文件并填写分享名称")
+        fids = []
+        with self._clients():
+            for task in files:
+                self._check_stop()
+                fid, folder = task.get("upload_remote_fid", ""), task.get("upload_target", "")
+                name = task.get("remote_filename") or task.get("upload_filename")
+                size = task.get("upload_size")
+                if (task.get("upload_provider") != "quark_api" or not FID.fullmatch(fid) or fid == "0"
+                        or fid in fids or not FID.fullmatch(folder) or folder == fid or not name
+                        or type(size) is not int or size <= 0):
+                    raise ValueError("交付文件重复或原上传信息不完整，请先核对素材")
+                row = self._find(name, folder, fid=fid)
+                if not row or row.get("file_type") == 0 or str(row.get("pdir_fid", "")) != folder:
+                    raise QuarkAPIError("原文件不在上传目录，已停止更新分享：" + name)
+                hashes = {"md5": task.get("upload_md5", ""), "sha1": task.get("upload_sha1", "")}
+                if self._verify(row, name, folder, size, hashes) != fid:
+                    raise QuarkAPIError("交付文件 FID 已变化")
+                fids.append(fid)
+            return self._share(fids, title)
 
     def check(self):
         with self._clients():
@@ -634,6 +658,8 @@ class QuarkAPIStorageAdapter:
                     if pending:
                         raise QuarkDeletePending(message)
                     raise QuarkAPIError(message)
+                if pending:
+                    raise QuarkDeletePending("未取得原删除任务回执，文件仍在目录，请在夸克核对；未重复提交删除")
                 if str(row.get("pdir_fid", "")) != remote_folder or row.get("file_type") == 0:
                     raise QuarkAPIError("原上传文件目录或类型不符，已停止删除")
                 self._verify(row, name, remote_folder, size, {"md5": md5, "sha1": sha1})

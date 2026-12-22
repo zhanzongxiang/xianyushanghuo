@@ -145,7 +145,18 @@ class TaobaoWarehouseAdapter:
         shop = page.locator('[class*="UserArea_accountWrap__"] [class*="UserArea_shopName__"]:visible')
         shop.wait_for(timeout=30000)
         if shop.count() != 1 or shop.inner_text().strip() != row["shop_name"]:
-            raise QianniuSessionError("发布页店铺与商品资料不一致，已停止本批推送")
+            raise QianniuSessionError("发布页店铺与目标店铺不一致，请核对千牛登录账号")
+
+    def current_category(self, page):
+        self.check_stop()
+        field = page.locator("#sell-field-category:visible")
+        self.wait(page, lambda: field.count() == 1 and ">>" in field.inner_text(timeout=2000),
+                  "未识别到复制商品页的当前类目，请核对页面或手动填写", seconds=15)
+        paths = [line.strip() for line in field.inner_text().splitlines() if ">>" in line]
+        if (len(paths) != 1 or len(paths[0]) > 200 or any(not part.strip() for part in paths[0].split(">>"))
+                or any(ord(c) < 32 for c in paths[0])):
+            raise ValueError("复制商品页的当前类目不明确，请核对页面后重试")
+        return paths[0]
 
     def warehouse_radio(self, page):
         return page.locator('#sell-field-startTime label').filter(
@@ -279,11 +290,10 @@ class TaobaoWarehouseAdapter:
     def prepare(self, page, row, images):
         self.assert_template(page.url)
         self.assert_shop(page, row)
-        category = page.locator('#sell-field-category').inner_text()
+        category = self.current_category(page)
         expected = row['category'].strip()
-        paths = [text.strip() for text in category.splitlines() if '>>' in text]
-        if len(paths) != 1 or expected not in {paths[0], paths[0].split('>>')[-1]}:
-            raise ValueError("商品类目与复制页面不一致，请填写页面实际类目：" + category.replace('\n', ' '))
+        if expected not in {category, category.split('>>')[-1].strip()}:
+            raise ValueError("商品类目与复制页面不一致，请填写页面实际类目：" + category)
         validate_warehouse_title(row['title'])
         self.warehouse_radio(page).check()
         self.assert_off_shelf(page)
